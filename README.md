@@ -210,3 +210,8 @@ Correzione throttling HTTP 429, nuova categoria `Calcetto`, Home con disponibili
 ## Aggiornamento 2.3.5
 
 Riduzione dei ricaricamenti API dopo modifiche a movimenti, conti, preferiti, budget e scadenze; cache Insights in memoria della sessione, invalidata al bisogno. Vedi [RELEASE_NOTES_2.3.5.md](RELEASE_NOTES_2.3.5.md).
+
+
+## Moneta 2.3.8 — Report spese
+
+Nel menu **Report spese** puoi elaborare periodi personalizzati, filtrare per categoria, conto, ricorrenza, ricerca e importo, confrontare il periodo precedente e scaricare un CSV o un report HTML stampabile in PDF. Il calcolo avviene nel browser; nessuna nuova API. Leggi `RELEASE_NOTES_2.3.8.md`.

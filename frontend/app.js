@@ -91,7 +91,7 @@ async function api(path,method='GET',obj){
 // Il refresh completo serve al login, al cambio di bilancio e al pulsante Aggiorna.
 // Le normali modifiche usano invece la risposta della scrittura (vedi applyTransactionChange).
 async function reload(){clearError();const scope=activeSpace;try{const [data,favs,accounts]=await Promise.all([api('/state'),api('/favorites'),activeSpace?Promise.resolve(null):api('/accounts')]);if(scope!==activeSpace)return true;accountsData=accounts;state={transactions:Array.isArray(data.transactions)?data.transactions:[],budgets:{...DEFAULT_BUDGETS,...data.budgets},recurring:Array.isArray(data.recurring)?data.recurring:[],planned:Array.isArray(data.planned)?data.planned:[],transferRules:Array.isArray(data.transferRules)?data.transferRules:[]};favorites=Array.isArray(favs.favorites)?favs.favorites:[];invalidateInsights();render();if(view==='fund'&&activeSpace)await loadFund();if(!activeSpace&&['home','insights'].includes(view))await loadInsights();if(view==='accounts'&&!activeSpace)renderAccounts();return true;}catch(e){error(e.message);return false;}}
-function navigate(target){if(target==='recurring')target='calendar';if(target==='accounts'&&activeSpace){error('I conti appartengono al bilancio personale.');target='home';}if(target==='fund'&&!activeSpace){error('Per il Fondo comune seleziona prima un bilancio condiviso.');target='spaces';}if(target==='insights'&&activeSpace){error('Per gli Insights personali seleziona Il mio bilancio.');target='home';}if(['costs','users'].includes(target)&&!me?.isAdmin){error('Accesso ai costi AWS riservato agli amministratori');return;}view=target;document.querySelectorAll('.view').forEach(el=>el.classList.toggle('hidden',el.id!=='view-'+target));document.querySelectorAll('.nav-btn').forEach(el=>el.classList.toggle('active',el.dataset.view===target));$('topSection').textContent={home:'Panoramica',accounts:'I miei conti',movements:'Movimenti',recurring:'Ricorrenze',costs:'Costi AWS',users:'Gestione utenti',spaces:'Bilanci condivisi',settings:'Budget e dati',calendar:'Scadenze e ricorrenze',fund:'Fondo comune',insights:'Moneta Insights'}[target];window.scrollTo({top:0});if(target==='costs'&&costs)renderCosts();if(target==='users')loadUsers();if(target==='spaces')renderSpaces();if(target==='calendar')renderCalendar();if(target==='fund')loadFund();if(target==='accounts')renderAccounts();if(['home','insights'].includes(target)&&!activeSpace)loadInsights();if($('mobileMoreMenu'))$('mobileMoreMenu').classList.add('hidden');document.querySelectorAll('[data-mobile-view]').forEach(el=>el.classList.toggle('active',el.dataset.mobileView===target));}
+function navigate(target){if(target==='recurring')target='calendar';if(target==='accounts'&&activeSpace){error('I conti appartengono al bilancio personale.');target='home';}if(target==='fund'&&!activeSpace){error('Per il Fondo comune seleziona prima un bilancio condiviso.');target='spaces';}if(target==='insights'&&activeSpace){error('Per gli Insights personali seleziona Il mio bilancio.');target='home';}if(['costs','users'].includes(target)&&!me?.isAdmin){error('Accesso ai costi AWS riservato agli amministratori');return;}view=target;document.querySelectorAll('.view').forEach(el=>el.classList.toggle('hidden',el.id!=='view-'+target));document.querySelectorAll('.nav-btn').forEach(el=>el.classList.toggle('active',el.dataset.view===target));$('topSection').textContent={home:'Panoramica',accounts:'I miei conti',movements:'Movimenti',recurring:'Ricorrenze',costs:'Costi AWS',users:'Gestione utenti',spaces:'Bilanci condivisi',settings:'Budget e dati',calendar:'Scadenze e ricorrenze',fund:'Fondo comune',insights:'Moneta Insights',reports:'Report spese'}[target];window.scrollTo({top:0});if(target==='costs'&&costs)renderCosts();if(target==='users')loadUsers();if(target==='spaces')renderSpaces();if(target==='calendar')renderCalendar();if(target==='fund')loadFund();if(target==='accounts')renderAccounts();if(target==='reports'){prepareReportOptions();runExpenseReport();}if(['home','insights'].includes(target)&&!activeSpace)loadInsights();if($('mobileMoreMenu'))$('mobileMoreMenu').classList.add('hidden');document.querySelectorAll('[data-mobile-view]').forEach(el=>el.classList.toggle('active',el.dataset.mobileView===target));}
 const isConsumption=t=>t.type==='expense'&&!['Risparmio','Investimenti'].includes(t.category)&&!t.isTransfer&&!t.isCorrection&&!t.isReversed&&(t.isLoanLoss||t.affectsBalance!==false);
 const sum=(list,type)=>list.filter(t=>type==='expense'?isConsumption(t):t.type==='income'&&!t.isTransfer&&!t.isCorrection&&!t.isReversed&&(activeSpace||t.affectsBalance!==false)).reduce((a,x)=>a+Math.round(Number(x.amount)*100),0)/100;
 function balance(list){return Math.round(list.reduce((acc,t)=>acc+(t.affectsBalance===false?0:(t.type==='income'?1:-1)*Math.round(Number(t.amount)*100)),0))/100;}
@@ -146,7 +146,7 @@ function render(){$('addButton').classList.toggle('hidden',!canWrite());$('addMo
  months.forEach((d,i)=>{const key=monthKey(d),dateEnd=i===5?today:new Date(d.getFullYear(),d.getMonth()+1,0).toLocaleDateString('en-CA');const rows=valid.filter(t=>t.date.startsWith(key));inc.push(sum(rows,'income'));out.push(sum(rows,'expense'));const last=i===5?today:`${key}-${String(new Date(d.getFullYear(),d.getMonth()+1,0).getDate()).padStart(2,'0')}`;balances.push(balance(valid.filter(t=>t.date<=last)));});
  $('balanceChart').innerHTML=chartSvg([balances],labels,{colors:['#72e6d6']});$('flowChart').innerHTML=chartSvg([inc,out],labels,{colors:['#55e8bb','#ff8d9e'],includeZero:true});
  renderMovements();
- $('recurringCount').textContent=state.recurring.length+' regole';$('recurringRows').innerHTML=recurringTable();renderBudgets();extraRender();}
+ $('recurringCount').textContent=state.recurring.length+' regole';$('recurringRows').innerHTML=recurringTable();renderBudgets();extraRender();if(view==='reports'){prepareReportOptions();runExpenseReport();}}
 // Filtri locali sullo storico già autorizzato e caricato: nessuna richiesta API aggiuntiva.
 const movementFilters={period:'month',category:'',type:'',account:'',recurrence:'',query:'',from:'',to:'',min:'',max:''};
 function movementPeriodBounds(filters,now=localDay()){
@@ -233,6 +233,91 @@ function resetMovementFilters(){
  $('txFilterPeriod').value='month';
  for(const id of ['txFilterCategory','txFilterType','txFilterAccount','txFilterRecurrence','txFilterQuery','txFilterFrom','txFilterTo','txFilterMin','txFilterMax'])$(id).value='';
  renderMovements();
+}
+// Report spese 2.3.8: calcolo locale, nessuna chiamata API e nessun dato in storage del browser.
+let reportSnapshot=null;
+function reportFields(){return {period:$('reportPeriod').value,from:$('reportFrom').value,to:$('reportTo').value,
+ category:$('reportCategory').value,account:$('reportAccount').value,recurrence:$('reportRecurrence').value,
+ query:$('reportQuery').value,min:$('reportMin').value,max:$('reportMax').value};}
+function toggleReportDates(){const on=$('reportPeriod').value==='custom';$('reportCustomDates').classList.toggle('hidden',!on);$('reportFrom').disabled=$('reportTo').disabled=!on;}
+function prepareReportOptions(){
+ const cat=$('reportCategory'),account=$('reportAccount'),selectedCat=cat.value,selectedAccount=account.value;
+ const types=[...new Set([...CATS,...allMovementRows().filter(isConsumption).map(t=>t.category||'Altro')])].sort((a,b)=>a.localeCompare(b,'it'));
+ cat.innerHTML='<option value="">Tutte le categorie</option>'+types.map(v=>`<option value="${html(v)}">${html(v)}</option>`).join('');
+ cat.value=types.includes(selectedCat)?selectedCat:'';
+ const accountIds=activeSpace?['fund','personal']:[...new Set(['bank','cash',...(accountsData?.accounts||[]).filter(x=>x.kind!=='deposit').map(x=>x.id),...state.transactions.map(x=>x.accountId).filter(Boolean)])];
+ const nameFor=id=>activeSpace?(id==='fund'?'Fondo comune':'Pagamento personale'):paymentAccountLabel(id);
+ account.innerHTML='<option value="">Tutti i conti</option>'+accountIds.map(id=>`<option value="${html(id)}">${html(nameFor(id))}</option>`).join('');
+ account.value=accountIds.includes(selectedAccount)?selectedAccount:'';
+ toggleReportDates();
+}
+function reportBarRows(groups,total,empty='Nessun dato per il periodo e i filtri selezionati.'){
+ if(!groups.length)return `<p class="muted">${html(empty)}</p>`;
+ const max=Math.max(1,...groups.map(x=>x.amountCents));
+ return groups.map(x=>`<div class="report-bar-row"><div class="report-bar-title"><strong>${html(x.label)}</strong><span>${money(x.amountCents/100)} · ${x.count} ${x.count===1?'mov.':'mov.'}</span></div><div class="report-bar-track"><div class="report-bar-fill" style="width:${Math.min(100,100*x.amountCents/max).toFixed(2)}%"></div></div>${total&&x.share!=null?`<small>${x.share.toLocaleString('it-IT')}% del totale${x.previousCents!=null?' · precedente '+money(x.previousCents/100):''}</small>`:''}</div>`).join('');
+}
+function renderExpenseReport(r){
+ $('reportResults').classList.remove('hidden');
+ $('reportHeading').textContent='Report spese · '+(selectedSpace()?.name||'Il mio bilancio');
+ $('reportSubtitle').textContent=`${r.dates.from} → ${r.dates.to} · ${r.dates.days} giorni · ${r.count} spese effettive`;
+ const previous=r.previousTotal?`${money(r.previousTotal/100)} (${r.delta>=0?'+':''}${(r.delta/r.previousTotal*100).toFixed(1).replace('.',',')}%)`:money(0)+' (nessuna base di confronto)';
+ const cards=[['Spese effettive',money(r.total/100),'Escluse allocazioni e giroconti'],['Spese registrate',String(r.count),'Operazioni di consumo'],['Media giornaliera',money(r.avgDailyCents/100),`Su ${r.dates.days} giorni`],['Spesa media',money(r.avgMovementCents/100),'Per movimento'],['Ricorrenti',money(r.recurringCents/100),`${r.recurringCount} movimenti`],['Periodo precedente',previous,`${r.dates.previousFrom} → ${r.dates.previousTo}`]];
+ $('reportMetrics').innerHTML=cards.map(([name,value,sub])=>`<div class="report-metric"><span>${html(name)}</span><strong>${html(value)}</strong><small>${html(sub)}</small></div>`).join('');
+ $('reportCategories').innerHTML=reportBarRows(r.categories,r.total);
+ $('reportTrend').innerHTML=reportBarRows(r.trend,r.total);
+ $('reportAccounts').innerHTML=reportBarRows(r.accounts,r.total);
+ $('reportAdvice').innerHTML=r.advice.map(t=>`<p class="report-tip">${html(t)}</p>`).join('')+`<p class="muted">Fuori dai consumi nel periodo filtrato: Risparmio ${money(r.excluded.savings/100)}, Investimenti ${money(r.excluded.investments/100)}, prestiti ${money(r.excluded.loans/100)}, giroconti ${money(r.excluded.transfers/100)}.</p>`;
+ $('reportTop').innerHTML=r.top.length?r.top.map(t=>`<div class="report-expense-line"><span><strong>${html(t.description||'Senza descrizione')}</strong><small>${html(t.date)} · ${html(t.category||'Altro')}</small></span><strong>${money(t.amountCents/100)}</strong></div>`).join(''):'<p class="muted">Nessuna spesa nel periodo.</p>';
+}
+function runExpenseReport(){
+ const controls=$('reportForm');if(!controls)return;
+ try{
+  const filters=reportFields();const rows=allMovementRows();const r=MonetaReports.build(rows,filters,{scope:activeSpace,today:localDay(),isConsumption,accountLabel:paymentAccountLabel});
+  reportSnapshot={result:r,scope:activeSpace,workspace:selectedSpace()?.name||'Il mio bilancio'};
+  renderExpenseReport(r);
+  $('reportStatus').textContent=`Report aggiornato: ${r.count} spese analizzate${r.dates.shortened?' (fino a oggi)':''}. Calcolo locale, nessuna chiamata API.`;
+  $('reportStatus').classList.remove('filter-error');return true;
+ }catch(e){reportSnapshot=null;$('reportResults').classList.add('hidden');$('reportStatus').textContent=e.message;$('reportStatus').classList.add('filter-error');return false;}
+}
+function setReportFromMovements(){
+ const from=movementPeriodBounds(movementFilters);const reportPeriod=movementFilters.period==='month'?'custom':movementFilters.period;
+ $('reportPeriod').value=reportPeriod;
+ if(reportPeriod==='custom'){$('reportFrom').value=from.from;$('reportTo').value=from.to;}
+ prepareReportOptions();
+ $('reportCategory').value=movementFilters.category||'';
+ $('reportAccount').value=movementFilters.account||'';
+ $('reportRecurrence').value=['recurring','single'].includes(movementFilters.recurrence)?movementFilters.recurrence:'';
+ $('reportQuery').value=movementFilters.query||'';
+ $('reportMin').value=movementFilters.min||'';$('reportMax').value=movementFilters.max||'';
+ toggleReportDates();navigate('reports');
+}
+function resetReportFilters(){
+ $('reportForm').reset();$('reportPeriod').value='90days';$('reportFrom').value=$('reportTo').value='';
+ prepareReportOptions();runExpenseReport();
+}
+function reportCsv(){if(!reportSnapshot||reportSnapshot.scope!==activeSpace)return;
+ const safe=s=>{const val=String(s??'');return '"'+(/^[\s]*[=+@-]/.test(val)?"'"+val:val).replace(/"/g,'""')+'"';};
+ const rows=[['Data','Descrizione','Categoria','Conto','Importo EUR','Ricorrente','Note'],...reportSnapshot.result.expenses.map(t=>[t.date,t.description||'',t.category||'',activeSpace?(t.paymentSource==='personal'?'Personale':'Fondo comune'):paymentAccountLabel(t.accountId||'bank'),(t.amountCents/100).toFixed(2).replace('.',','),t.recurringId?'Si':'No',t.note||''])];
+ const csv='\uFEFF'+rows.map(row=>row.map(safe).join(';')).join('\r\n');
+ download(`moneta-report-${reportSnapshot.result.dates.from}-${reportSnapshot.result.dates.to}.csv`,csv,'text/csv;charset=utf-8');
+}
+function reportPrintable(){if(!reportSnapshot||reportSnapshot.scope!==activeSpace)throw Error('Genera nuovamente il report per il bilancio corrente.');return MonetaReports.printable(reportSnapshot.result,{workspace:reportSnapshot.workspace,accountLabel:paymentAccountLabel});}
+function reportHtml(){try{const r=reportSnapshot.result;download(`moneta-report-${r.dates.from}-${r.dates.to}.html`,reportPrintable(),'text/html;charset=utf-8');}catch(e){error(e.message);}}
+function printExpenseReport(){
+ try{const content=reportPrintable();const w=window.open('','_blank');if(!w){error('Consenti l’apertura di una nuova scheda per stampare il report. In alternativa scarica il report HTML.');return;}
+  w.opener=null;w.document.open();w.document.write(content);w.document.close();w.focus();w.print();
+ }catch(e){error(e.message);}
+}
+function bindExpenseReports(){
+ $('reportForm').addEventListener('input',()=>{reportSnapshot=null;$('reportResults').classList.add('hidden');$('reportStatus').textContent='Filtri modificati: premi Genera report per aggiornare i risultati.';});
+ $('reportForm').addEventListener('change',()=>{reportSnapshot=null;$('reportResults').classList.add('hidden');$('reportStatus').textContent='Filtri modificati: premi Genera report per aggiornare i risultati.';});
+ $('reportForm').onsubmit=e=>{e.preventDefault();runExpenseReport();};
+ $('reportPeriod').onchange=toggleReportDates;
+ $('reportFromMovements').onclick=setReportFromMovements;
+ $('reportReset').onclick=resetReportFilters;
+ $('reportCsv').onclick=reportCsv;
+ $('reportHtml').onclick=reportHtml;
+ $('reportPrint').onclick=printExpenseReport;
 }
 function recurringTable(){const rows=[...state.recurring].sort((a,b)=>a.startDate.localeCompare(b.startDate));if(!rows.length)return '<div class="empty">Non hai ancora creato ricorrenze. Puoi iniziare con affitto, stipendi o abbonamenti.</div>';const freq={weekly:'settimanale',monthly:'mensile',quarterly:'trimestrale',yearly:'annuale'};return `<table class="data-table"><thead><tr><th>REGOLA</th><th>CADENZA</th><th>PROSSIMA/INIZIO</th><th class="right">IMPORTO</th><th class="right">AZIONI</th></tr></thead><tbody>${rows.map(r=>`<tr><td><strong>${html(r.description)}</strong><div class="muted">${r.active?'● Attiva':'○ In pausa'}</div></td><td><span class="pill">${r.interval>1?'ogni '+r.interval+' × ':''}${html(freq[r.frequency])}</span></td><td>${html(dateName(r.startDate))}</td><td class="right ${r.type==='income'?'positive':'negative'}">${r.type==='income'?'+':'−'}${money(r.amount)}</td><td class="right"><button class="table-action" ${canWrite()?'':'disabled'} data-rec-edit="${html(r.id)}">Modifica</button><button class="table-action danger" ${canWrite()?'':'disabled'} data-rec-delete="${html(r.id)}">Elimina</button></td></tr>`).join('')}</tbody></table>`;}
 function renderBudgets(){const monthTx=state.transactions.filter(t=>t.date.slice(0,7)===monthKey(month));$('budgetRows').innerHTML=CATS.map(cat=>{const cap=Number(state.budgets[cat]||0),spent=sum(monthTx.filter(x=>x.category===cat),'expense'),p=cap?spent/cap*100:0;return `<div class="budget"><div class="budget-head"><strong>${html(cat)}</strong><input class="input budget-input" type="number" step="0.01" min="0" max="1000000" data-budget="${html(cat)}" aria-label="Budget ${html(cat)}" value="${cap}" ${canWrite()?'':'disabled'}></div><div class="track"><div class="fill ${p>100?'over':''}" style="width:${Math.min(100,Math.max(0,p))}%"></div></div><div class="muted">${money(spent)} di ${money(cap)}</div></div>`;}).join('');}
@@ -425,7 +510,7 @@ function renderWorkspacePicker(){
  const option=(id,name,subtitle,icon)=>`<button type="button" class="workspace-option ${activeSpace===id?'selected':''}" role="menuitemradio" aria-checked="${activeSpace===id}" data-pick-space="${html(id)}"><span class="workspace-option-icon">${icon}</span><span class="workspace-option-text"><strong>${html(name)}</strong><small>${html(subtitle)}</small></span>${activeSpace===id?'<span class="workspace-check">✓</span>':''}</button>`;
  $('workspaceOptions').innerHTML=option('','Il mio bilancio','Privato · Solo tu','♙')+(me?.spaces||[]).map(s=>option(s.id,s.name,s.role==='owner'?'Condiviso · Proprietario':s.role==='viewer'?'Condiviso · Lettura':'Condiviso · Membro','⌂')).join('');
 }
-async function selectWorkspace(value){closeWorkspaceMenu();activeSpace=value||'';movementFilters.category='';movementFilters.account='';$('txFilterCategory').value='';$('txFilterAccount').value='';fundData=null;fundMembers=[];invalidateInsights();if(view==='fund'&&!activeSpace||['insights','accounts'].includes(view)&&activeSpace)navigate('home');renderWorkspacePicker();document.querySelector('[data-view="accounts"]').classList.toggle('hidden',!!activeSpace);state={transactions:[],budgets:{},recurring:[],planned:[],transferRules:[]};accountsData=null;favorites=[];costs=null;await reload();if(view==='spaces')await renderSpaces();}
+async function selectWorkspace(value){closeWorkspaceMenu();activeSpace=value||'';reportSnapshot=null;$('reportResults').classList.add('hidden');movementFilters.category='';movementFilters.account='';$('txFilterCategory').value='';$('txFilterAccount').value='';fundData=null;fundMembers=[];invalidateInsights();if(view==='fund'&&!activeSpace||['insights','accounts'].includes(view)&&activeSpace)navigate('home');renderWorkspacePicker();document.querySelector('[data-view="accounts"]').classList.toggle('hidden',!!activeSpace);state={transactions:[],budgets:{},recurring:[],planned:[],transferRules:[]};accountsData=null;favorites=[];costs=null;await reload();if(view==='spaces')await renderSpaces();}
 async function renderSpaces(){if(!me)return;
  $('spaceList').innerHTML=(me.spaces||[]).length?me.spaces.map(s=>`<div class="service"><span><strong>${html(s.name)}</strong><span class="muted"> · ${html(s.role)}</span></span><button class="btn btn-soft space-action" data-space="${html(s.id)}">Apri</button></div>`).join(''):'<div class="empty">Non hai ancora bilanci condivisi.</div>';
  $('inviteList').innerHTML=(me.invites||[]).length?me.invites.map(inv=>`<div class="service"><span><strong>${html(inv.spaceName)}</strong><span class="muted"> · ${html(inv.role)}</span></span><span><button class="btn btn-soft" data-accept="${html(inv.id)}">Accetta</button> <button class="btn btn-soft" data-decline="${html(inv.id)}">Rifiuta</button></span></div>`).join(''):'<div class="empty">Non ci sono inviti in attesa.</div>';
@@ -896,7 +981,7 @@ function bind(){
  $('workspaceOptions').onclick=e=>{const b=e.target.closest('[data-pick-space]');if(b)selectWorkspace(b.dataset.pickSpace);};
  $('manageSpacesShortcut').onclick=()=>{closeWorkspaceMenu();navigate('spaces');};
  document.addEventListener('click',e=>{if(!e.target.closest('#workspacePicker'))closeWorkspaceMenu();});
- document.addEventListener('keydown',e=>{if(e.key==='Escape')closeWorkspaceMenu();});bindMovementFilters();$('prevMonth').onclick=()=>{month=new Date(month.getFullYear(),month.getMonth()-1,1);renderMovements();};$('nextMonth').onclick=()=>{month=new Date(month.getFullYear(),month.getMonth()+1,1);renderMovements();};$('txRepeat').onchange=()=>{$('txRepeatFields').classList.toggle('hidden',!$('txRepeat').checked);};$('txType').onchange=()=>{updateTxKind();categories($('txType').value==='loan'?'expense':$('txType').value,'txCategory');fillPaymentAccounts('txAccount',$('txAccount').value,$('txType').value==='loan'?'income':$('txType').value);};$('recType').onchange=()=>{categories($('recType').value,'recCategory');fillPaymentAccounts('recAccount',$('recAccount').value,$('recType').value);};$('cancelTx').onclick=$('cancelTxBottom').onclick=()=>$('txDialog').close();$('cancelRec').onclick=$('cancelRecBottom').onclick=()=>$('recDialog').close();
+ document.addEventListener('keydown',e=>{if(e.key==='Escape')closeWorkspaceMenu();});bindMovementFilters();bindExpenseReports();$('prevMonth').onclick=()=>{month=new Date(month.getFullYear(),month.getMonth()-1,1);renderMovements();};$('nextMonth').onclick=()=>{month=new Date(month.getFullYear(),month.getMonth()+1,1);renderMovements();};$('txRepeat').onchange=()=>{$('txRepeatFields').classList.toggle('hidden',!$('txRepeat').checked);};$('txType').onchange=()=>{updateTxKind();categories($('txType').value==='loan'?'expense':$('txType').value,'txCategory');fillPaymentAccounts('txAccount',$('txAccount').value,$('txType').value==='loan'?'income':$('txType').value);};$('recType').onchange=()=>{categories($('recType').value,'recCategory');fillPaymentAccounts('recAccount',$('recAccount').value,$('recType').value);};$('cancelTx').onclick=$('cancelTxBottom').onclick=()=>$('txDialog').close();$('cancelRec').onclick=$('cancelRecBottom').onclick=()=>$('recDialog').close();
  $('txForm').onsubmit=e=>{e.preventDefault();if($('txType').value==='loan'){
   const data={id:'loan-'+crypto.randomUUID(),person:$('txPerson').value.trim(),accountId:$('txAccount').value,
    amount:Number($('txAmount').value),date:$('txDate').value,note:$('txNote').value.trim()};

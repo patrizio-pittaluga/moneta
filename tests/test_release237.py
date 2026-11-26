@@ -125,7 +125,7 @@ class Release237Tests(Accounts23Base, unittest.TestCase):
         for ident in ('loanRows','loanActionForm','txLoanPersonWrap','transferRuleRows','transferSchedule',
                       'insightLoan','insightDepositNet'):
             self.assertIn('id="'+ident+'"',markup)
-        self.assertIn('moneta-static-v2.3.7',(ROOT/'frontend/sw.js').read_text())
+        self.assertIn('moneta-static-v2.3.8',(ROOT/'frontend/sw.js').read_text())
 
 if __name__=='__main__':
     unittest.main()

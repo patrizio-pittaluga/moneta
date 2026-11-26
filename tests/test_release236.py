@@ -32,7 +32,7 @@ class Filters236UI(unittest.TestCase):
 
     def test_pwa_refresh_uses_new_version_without_api_cache(self):
         sw=(ROOT/'frontend/sw.js').read_text()
-        self.assertIn('moneta-static-v2.3.7',sw)
+        self.assertIn('moneta-static-v2.3.8',sw)
         self.assertNotIn("'/transactions'",sw)
 
 class Categories236Backend(Accounts23Base,unittest.TestCase):
