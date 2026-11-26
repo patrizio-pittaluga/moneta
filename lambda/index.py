@@ -26,6 +26,7 @@ DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 EXPENSE = frozenset(('Casa', 'Affitto e mutuo', 'Condominio', 'Alimentari', 'Ristoranti', 'Bar e caffè', 'Bollette', 'Telefonia e Internet', 'Abbonamenti', 'Trasporti', 'Carburante', 'Auto e manutenzione', 'Assicurazioni', 'Salute', 'Farmacia', 'Istruzione', 'Animali domestici', 'Abbigliamento', 'Shopping', 'Tecnologia', 'Svago', 'Calcetto', 'Investimenti', 'Risparmio', 'Viaggi', 'Regali', 'Tasse', 'Spese bancarie', 'Altro'))
 INCOME = frozenset(('Stipendio', 'Bonus e premi', 'Straordinari', 'Lavoro autonomo', 'Affitti percepiti', 'Vendite', 'Regali ricevuti', 'Interessi', 'Dividendi', 'Rimborsi', 'Extra', 'Altre entrate'))
 FREQUENCIES = frozenset(('weekly', 'monthly', 'quarterly', 'yearly'))
+NON_CONSUMPTION = frozenset(('Risparmio', 'Investimenti'))
 
 class BadRequest(Exception):
     pass
@@ -192,8 +193,8 @@ def run_recurring(today=None):
     today = today or dt.datetime.now(dt.timezone.utc).date()
     created, count, last = 0, 0, None
     while True:
-        args = {'FilterExpression': 'begins_with(SK, :prefix)',
-                'ExpressionAttributeValues':{':prefix':'REC#'}}
+        args = {'FilterExpression': 'begins_with(SK, :prefix) OR begins_with(SK, :transfer)',
+                'ExpressionAttributeValues':{':prefix':'REC#', ':transfer':'XFER_RULE#'}}
         if last:
             args['ExclusiveStartKey'] = last
         result = TABLE.scan(**args)
@@ -202,6 +203,17 @@ def run_recurring(today=None):
             if count > 1500:
                 raise RuntimeError('Troppe ricorrenze: è necessario passare a un indice dedicato')
             rule = row['value']
+            if row['SK'].startswith('XFER_RULE#'):
+                if rule.get('mode')!='automatic':
+                    continue
+                for due in transfer_rule_due(rule,today):
+                    try:
+                        execute_transfer_rule(row['PK'],rule,due,due.isoformat())
+                        created+=1
+                    except ClientError as err:
+                        if err.response['Error']['Code']=='ConditionalCheckFailedException':continue
+                        raise
+                continue
             for due in due_dates(rule,today):
                 txid = 'rec-'+rule['id'][:45]+'-'+due.strftime('%Y%m%d')
                 rec = {k:rule[k] for k in ('description','type','category','note','amountCents')}
@@ -1066,6 +1078,22 @@ ESSENTIAL_CATEGORIES = frozenset(('Casa','Affitto e mutuo','Condominio','Aliment
     'Telefonia e Internet','Trasporti','Carburante','Auto e manutenzione',
     'Assicurazioni','Salute','Farmacia','Istruzione','Tasse','Spese bancarie'))
 
+def consumer_expense(t):
+    # Legacy transactions categorized as savings/investments remain visible and
+    # affect their original account, but do not distort consumption analytics.
+    # Loan losses are statistical expenses only: their cash left at origination.
+    if t.get('isLoanLoss'):
+        return True
+    return (t.get('type') == 'expense' and t.get('category') not in NON_CONSUMPTION
+            and t.get('affectsBalance', True) is not False and not t.get('isTransfer')
+            and not t.get('isCorrection') and not t.get('isReversed'))
+
+
+def eligible_income(t):
+    return (t.get('type') == 'income' and t.get('affectsBalance',True) is not False
+            and not t.get('isTransfer') and not t.get('isCorrection') and not t.get('isReversed'))
+
+
 def spending_diagnostics(transactions, today):
     """Analisi limitata ai tre mesi *completi* e al mese in corso.
 
@@ -1078,12 +1106,11 @@ def spending_diagnostics(transactions, today):
     for t in transactions:
         if not (window.isoformat()<=t.get('date','')<=today.isoformat()):
             continue
-        if (t.get('affectsBalance',True) is False or t.get('isTransfer') or
-                t.get('isCorrection') or t.get('isReversed')):
+        if not (consumer_expense(t) or eligible_income(t)):
             continue
         cents_value=int((Decimal(str(t['amount']))*100).to_integral_value())
-        if t['type']=='expense': expenses.append((t['date'],t['category'],cents_value))
-        elif t['type']=='income': income.append((t['date'],cents_value))
+        if consumer_expense(t): expenses.append((t['date'],t['category'],cents_value))
+        elif eligible_income(t): income.append((t['date'],cents_value))
     completed_exp=[(d,c,a) for d,c,a in expenses if d<first.isoformat()]
     current_exp=[(d,c,a) for d,c,a in expenses if d>=first.isoformat()]
     completed_income=sum(a for d,a in income if d<first.isoformat())
@@ -1137,24 +1164,29 @@ def private_insights(sub):
     assets=[capital_public(r['value']) for r in list_prefix(pk,'ASSET#')]
     totals={kind:sum(round(Decimal(str(a['amount']))*100) for a in assets if a['kind']==kind)
             for kind in ('investment','other','cash_outside_ledger','debt')}
-    net=liquid+totals['investment']+totals['other']+totals['cash_outside_ledger']-totals['debt']
+    account_snapshot=accounts_state(pk)
+    loan_receivables=round(Decimal(str(account_snapshot['outstandingLoans']))*100)
+    net=liquid+totals['investment']+totals['other']+totals['cash_outside_ledger']-totals['debt']+loan_receivables
+    deposit_net=0
+    this_month=today.strftime('%Y-%m')
+    for transfer in account_snapshot['transfers']:
+        if not (transfer['date'].startswith(this_month) and transfer['date']<=today.isoformat()):continue
+        value=int(transfer['amountCents'])
+        if transfer['toAccountId']=='deposit':deposit_net+=value
+        if transfer['fromAccountId']=='deposit':deposit_net-=value
     first=(today.replace(day=1)-dt.timedelta(days=1)).replace(day=1)
     monthly=[]
     for i in range(3):
         end=month_offset(first,-i+1)
         begin=month_offset(first,-i)
-        group=[t for t in relevant if begin.isoformat()<=t['date']<end.isoformat()
-               and t.get('affectsBalance',True) and not t.get('isTransfer',False) and not t.get('isCorrection',False)
-               and not t.get('isReversed',False)]
-        income=sum(round(Decimal(str(t['amount']))*100) for t in group if t['type']=='income')
-        spent=sum(round(Decimal(str(t['amount']))*100) for t in group if t['type']=='expense')
+        group=[t for t in relevant if begin.isoformat()<=t['date']<end.isoformat()]
+        income=sum(round(Decimal(str(t['amount']))*100) for t in group if eligible_income(t))
+        spent=sum(round(Decimal(str(t['amount']))*100) for t in group if consumer_expense(t))
         monthly.append({'month':begin.strftime('%Y-%m'),'income':income/100,'expenses':spent/100,
                         'saved':(income-spent)/100})
     essentials = ESSENTIAL_CATEGORIES
     expense_sample=[round(Decimal(str(t['amount']))*100) for t in relevant
-                   if t['type']=='expense' and t.get('affectsBalance',True)
-                   and not t.get('isTransfer',False) and not t.get('isCorrection',False)
-                   and not t.get('isReversed',False) and t.get('category') in essentials
+                   if consumer_expense(t) and t.get('category') in essentials
                    and month_offset(first,1).isoformat() > t['date'] >= month_offset(first,-2).isoformat()]
     essential_avg = sum(expense_sample)//3
     coverage=(round(liquid/essential_avg,1) if essential_avg>0 and liquid>=0 else None)
@@ -1188,10 +1220,8 @@ def private_insights(sub):
         if not limit:
             continue
         out=sum(round(Decimal(str(t['amount']))*100) for t in relevant
-                if previous<=t['date']<last_end and t['type']=='expense'
-                and t.get('category')==category and t.get('affectsBalance',True)
-                and not t.get('isTransfer') and not t.get('isReversed')
-                and not t.get('isCorrection'))
+                if previous<=t['date']<last_end and consumer_expense(t)
+                and t.get('category')==category)
         if out >= limit:
             notices.append({'type':'warning','title':'Budget superato · '+category,
                             'description':f"Nel mese scorso hai speso {out/100:.2f} € rispetto a {limit/100:.2f} € di budget."})
@@ -1201,6 +1231,7 @@ def private_insights(sub):
     spending_analysis=spending_diagnostics(relevant, today)
     notices=spending_analysis['suggestions']+notices
     return {'liquidity':liquid/100,'netWorth':net/100,'assets':assets,
+            'loanReceivables':loan_receivables/100,'monthlyDepositNet':deposit_net/100,
             'totals':{k:v/100 for k,v in totals.items()},
             'lastThreeMonths':monthly,'spending':spending_analysis,'essentialAverage':essential_avg/100,
             'coverageMonths':coverage,'notices':notices,'portfolio':portfolio,
@@ -1369,6 +1400,164 @@ def card_cycles(pk, rows, accounts):
                     'paidDate':row['value'].get('paidDate') if row else None})
     return out
 
+# --- Moneta 2.3.7: crediti personali e trasferimenti programmati ---
+def today_rome():
+    return dt.datetime.now(ZoneInfo('Europe/Rome')).date()
+
+
+def personal_money_account(pk, ident):
+    account = user_accounts(pk).get(account_id(ident))
+    if not account or account.get('kind') not in ('bank', 'cash') or account.get('inactive'):
+        raise BadRequest('Prestiti consentiti solo dal conto corrente o dai contanti')
+    return account
+
+
+def live_loan(pk, ident):
+    ident = account_id(ident)
+    row = get_row(pk, 'LOAN#' + ident)
+    if not row or 'value' not in row:
+        raise KeyError('Prestito inesistente')
+    return row['value']
+
+
+def loan_summary(rows):
+    result = []
+    for row in rows:
+        if not row['SK'].startswith('LOAN#') or 'value' not in row:
+            continue
+        loan = row['value']
+        total = int(loan['amountCents'])
+        repaid = int(loan.get('repaidCents', 0))
+        lost = int(loan.get('writtenOffCents', 0))
+        result.append({**{k:v for k,v in loan.items() if k not in ('amountCents','repaidCents','writtenOffCents')},
+                       'amount': total/100, 'repaid': repaid/100, 'writtenOff': lost/100,
+                       'outstanding': (total-repaid-lost)/100,
+                       'status': 'closed' if repaid+lost>=total else ('partial' if repaid or lost else 'open')})
+    return sorted(result, key=lambda x:(x['date'],x['id']), reverse=True)
+
+
+def loan_movement(ident, loan_id, amount, date, kind, account_id_value, person, **extras):
+    return {'id': ident, 'loanId': loan_id, 'isLoan': True, 'isTransfer': True,
+            'type': kind, 'category': 'Prestiti', 'description': ('Prestito a ' if kind=='expense' else 'Restituzione da ') + person,
+            'amountCents': amount, 'accountId': account_id_value, 'date': date,
+            'note': '', **extras}
+
+
+def create_loan(pk, payload):
+    ident = account_id(payload.get('id'))
+    person = payload.get('person','')
+    if not isinstance(person,str) or not 1<=len(person.strip())<=100:
+        raise BadRequest('Nome della persona non valido')
+    note = payload.get('note','')
+    if not isinstance(note,str) or len(note)>200:
+        raise BadRequest('Nota non valida')
+    account = account_id(payload.get('accountId','bank'))
+    personal_money_account(pk,account)
+    date = date_value(payload.get('date'))
+    if date>today_rome():
+        raise BadRequest('Registra un prestito solo quando i soldi sono stati consegnati')
+    amount=cents(payload.get('amount'))
+    loan={'id':ident,'person':person.strip(),'note':note,'accountId':account,
+          'date':date.isoformat(),'amountCents':amount,'repaidCents':0,'writtenOffCents':0,'revision':0}
+    movement=loan_movement('loan-'+ident,ident,amount,loan['date'],'expense',account,loan['person'])
+    txn([put_action({'PK':pk,'SK':'LOAN#'+ident,'value':loan}),
+         put_action({'PK':pk,'SK':'TX#'+movement['id'],'value':movement})])
+    return loan
+
+
+def loan_repay_or_loss(pk, ident, payload, writeoff=False):
+    loan=live_loan(pk,ident)
+    account=account_id(payload.get('accountId',loan['accountId']))
+    if not writeoff:
+        personal_money_account(pk,account)
+    elif 'accountId' in payload:
+        raise BadRequest('Una perdita non movimenta alcun conto')
+    date=date_value(payload.get('date')).isoformat()
+    if date>today_rome().isoformat() or date<loan['date']:
+        raise BadRequest('Data non valida per la restituzione o perdita')
+    amount=cents(payload.get('amount'))
+    available=int(loan['amountCents'])-int(loan.get('repaidCents',0))-int(loan.get('writtenOffCents',0))
+    if amount>available:
+        raise BadRequest('L’importo supera il credito residuo')
+    payment_id=account_id(payload.get('id'))
+    field='writtenOffCents' if writeoff else 'repaidCents'
+    movement=(dict(id='loss-'+payment_id,loanId=ident,isLoanLoss=True,affectsBalance=False,
+                   type='expense',category='Altro',description='Prestito non recuperabile · '+loan['person'],
+                   amountCents=amount,accountId=loan['accountId'],date=date,note='') if writeoff else
+              loan_movement('repay-'+payment_id,ident,amount,date,'income',account,loan['person']))
+    # Optimistic atomic cap is checked by DynamoDB: concurrent repayments cannot
+    # both spend the same outstanding amount, even if Lambda read stale data.
+    update={'Update':{'TableName':TABLE.name, 'Key':wire({'PK':pk,'SK':'LOAN#'+ident}),
+        'UpdateExpression':'SET #v.#field = #v.#field + :amount',
+        'ConditionExpression':'attribute_exists(PK) AND #v.#field <= :limit',
+        'ExpressionAttributeNames':{'#v':'value','#field':field},
+        'ExpressionAttributeValues':wire({':amount':amount,':limit':int(loan['amountCents'])-int(loan.get('repaidCents',0))-int(loan.get('writtenOffCents',0))-amount})}}
+    # Protect against concurrent writes to the *other* field too by including
+    # an exact version (updated by both writeoff and repayment).
+    version=int(loan.get('revision',0))
+    update['Update']['UpdateExpression']+=', #v.#revision = #v.#revision + :one'
+    update['Update']['ExpressionAttributeNames']['#revision']='revision'
+    update['Update']['ExpressionAttributeValues'].update(wire({':one':1,':revision':version}))
+    update['Update']['ConditionExpression']+=' AND #v.#revision = :revision'
+    txn([update,put_action({'PK':pk,'SK':'LOANPAY#'+payment_id,'value':{'loanId':ident,'amountCents':amount,'date':date,'writeoff':writeoff}}),
+         put_action({'PK':pk,'SK':'TX#'+movement['id'],'value':movement})])
+    return movement
+
+
+def transfer_rule_record(pk, payload):
+    ident=account_id(payload.get('id'))
+    src=account_id(payload.get('fromAccountId'))
+    dst=account_id(payload.get('toAccountId'))
+    if src==dst:
+        raise BadRequest('Il conto di origine e destinazione coincidono')
+    accounts=user_accounts(pk)
+    if any(x not in accounts or accounts[x]['kind'] not in ('bank','cash','deposit') for x in (src,dst)):
+        raise BadRequest('Trasferimento permesso soltanto fra banca, contanti e deposito')
+    frequency=payload.get('frequency','once')
+    if frequency not in FREQUENCIES and frequency!='once':
+        raise BadRequest('Frequenza non valida')
+    interval=payload.get('interval',1)
+    if type(interval) is not int or not 1<=interval<=12:
+        raise BadRequest('Intervallo non valido')
+    mode=payload.get('mode','confirm')
+    if mode not in ('confirm','automatic'):
+        raise BadRequest('Modalità non valida')
+    note=payload.get('note','')
+    if not isinstance(note,str) or len(note)>200:
+        raise BadRequest('Nota non valida')
+    start=date_value(payload.get('startDate')).isoformat()
+    end=payload.get('endDate') or None
+    if end and date_value(end).isoformat()<start:
+        raise BadRequest('Fine precedente all’inizio')
+    return {'id':ident,'fromAccountId':src,'toAccountId':dst,'amountCents':cents(payload.get('amount')),
+            'frequency':frequency,'interval':interval,'mode':mode,'note':note,'startDate':start,
+            'endDate':end,'active':True,'category':'Risparmio' if 'deposit' in (src,dst) else 'Trasferimento'}
+
+
+def transfer_rule_due(rule,today):
+    if not rule.get('active',True):return []
+    if rule.get('frequency')=='once':
+        date=date_value(rule['startDate'])
+        return [date] if date<=today else []
+    return due_dates(rule,today)
+
+
+def scheduled_transfer_id(rule_id,date):
+    return 'scheduled-'+rule_id[:40]+'-'+date.replace('-','')
+
+
+def execute_transfer_rule(pk,rule,due,paid_date=None):
+    when=date_value(paid_date or due.isoformat()).isoformat()
+    if due>today_rome() or when<due.isoformat() or when>today_rome().isoformat():
+        raise BadRequest('Puoi confermare solo un giroconto già scaduto')
+    ident=scheduled_transfer_id(rule['id'],due.isoformat())
+    item={'id':ident,'fromAccountId':rule['fromAccountId'],'toAccountId':rule['toAccountId'],
+          'amountCents':int(rule['amountCents']),'date':when,'note':rule.get('note',''),
+          'category':rule['category'],'transferRuleId':rule['id'],'scheduledDate':due.isoformat()}
+    TABLE.put_item(Item={'PK':pk,'SK':'XFER#'+ident,'value':item},ConditionExpression='attribute_not_exists(PK)')
+    return item
+
+
 def accounts_state(pk):
     rows=query_user(pk)
     accounts=user_accounts(pk)
@@ -1401,9 +1590,11 @@ def accounts_state(pk):
     transfers=[{**r['value'],'amount':r['value']['amountCents']/100,
                 'reversed':r['value']['id'] in reversed_transfers} for r in rows if r['SK'].startswith('XFER#')]
     transfers.sort(key=lambda t:(t['date'],t['id']),reverse=True)
+    loans=loan_summary(rows)
     bank=balances.get('bank',0);cash=balances.get('cash',0);deposit=balances.get('deposit',0)
     debt=sum(-balances[k] for k,v in accounts.items() if v['kind']=='credit')
-    return {'accounts':result,'cycles':cycles[:150],'transfers':transfers[:100],
+    return {'accounts':result,'cycles':cycles[:150],'transfers':transfers, 'loans':loans,
+            'outstandingLoans':sum(round(Decimal(str(x['outstanding']))*100) for x in loans)/100,
             'bankBalance':bank/100,'cashBalance':cash/100,'depositBalance':deposit/100,
             'creditDebt':debt/100,'spendable':(bank+cash)/100,
             'available':(bank+cash+deposit)/100,'netLiquidity':(bank+cash+deposit-debt)/100}
@@ -1465,7 +1656,7 @@ def run_auto_card_settlements(today):
     return processed
 
 def state_for(pk):
-    tx, budgets, rules, planned = [], {}, [], []
+    tx, budgets, rules, planned, transfer_rules = [], {}, [], [], []
     reversed_operations = set()
     for row in query_user(pk):
         sk = row['SK']
@@ -1480,12 +1671,15 @@ def state_for(pk):
             rules.append(public(row['value']))
         elif sk.startswith('PLAN#'):
             planned.append(public(row['value']))
+        elif sk.startswith('XFER_RULE#'):
+            transfer_rules.append(public(row['value']))
         elif sk.startswith('REV#'):
             reversed_operations.add(sk[4:])
     for transaction in tx:
         if transaction.get('ledgerOperationId') in reversed_operations:
             transaction['isReversed'] = True
-    return {'transactions':tx,'budgets':budgets,'recurring':rules,'planned':planned}
+    return {'transactions':tx,'budgets':budgets,'recurring':rules,'planned':planned,
+            'transferRules':transfer_rules}
 
 
 
@@ -1516,7 +1710,8 @@ def handle_request(event, claims, sub, pk, route, params):
     else:
         data_pk = pk
     # Operazioni sul solo patrimonio personale: mai su fondi condivisi.
-    if route.startswith(('GET /accounts','POST /accounts','PUT /accounts','POST /transfers','POST /cards/')):
+    if route.startswith(('GET /accounts','POST /accounts','PUT /accounts','POST /transfers','POST /cards/',
+                         'POST /loans','POST /transfer-rules','DELETE /transfer-rules')):
         if space_id: raise BadRequest('I conti appartengono esclusivamente al bilancio personale')
     if route == 'GET /accounts':
         return response(200,accounts_state(pk))
@@ -1543,6 +1738,34 @@ def handle_request(event, claims, sub, pk, route, params):
         if condition:kw['ConditionExpression']=condition
         TABLE.put_item(**kw)
         return response(200,{'id':ident,'kind':item['kind']})
+    if route == 'POST /loans':
+        loan=create_loan(pk,body_json(event))
+        return response(201,{'id':loan['id'],'amount':loan['amountCents']/100})
+    if route in ('POST /loans/{id}/repay','POST /loans/{id}/writeoff'):
+        ident=account_id(params.get('id'))
+        data=loan_repay_or_loss(pk,ident,body_json(event),route.endswith('/writeoff'))
+        return response(201,public(data))
+    if route == 'POST /transfer-rules':
+        rule=transfer_rule_record(pk,body_json(event))
+        TABLE.put_item(Item={'PK':pk,'SK':'XFER_RULE#'+rule['id'],'value':rule},
+                       ConditionExpression='attribute_not_exists(PK)')
+        return response(201,public(rule))
+    if route == 'DELETE /transfer-rules/{id}':
+        ident=account_id(params.get('id'))
+        TABLE.delete_item(Key={'PK':pk,'SK':'XFER_RULE#'+ident},
+                          ConditionExpression='attribute_exists(PK)')
+        return response(204)
+    if route == 'POST /transfer-rules/{id}/complete':
+        ident=account_id(params.get('id'))
+        row=get_row(pk,'XFER_RULE#'+ident)
+        if not row:raise KeyError('Programmazione non trovata')
+        rule=row['value']
+        if rule['mode']!='confirm':raise BadRequest('Questa ricorrenza è automatica')
+        payload=body_json(event)
+        due=date_value(payload.get('dueDate'))
+        if due not in transfer_rule_due(rule,due):
+            raise BadRequest('Scadenza non presente nella programmazione')
+        return response(201,execute_transfer_rule(pk,rule,due,payload.get('paidDate')) | {'amount':int(rule['amountCents'])/100})
     if route == 'POST /transfers':
         data=body_json(event)
         ident=account_id(data.get('id'))
@@ -1555,8 +1778,11 @@ def handle_request(event, claims, sub, pk, route, params):
         amount=cents(data.get('amount'))
         note=data.get('note','')
         if not isinstance(note,str) or len(note)>200:raise BadRequest('Nota non valida')
+        category=data.get('category','Risparmio' if 'deposit' in (from_id,to_id) else 'Trasferimento')
+        if category not in ('Risparmio','Trasferimento'):
+            raise BadRequest('Categoria del giroconto non valida')
         item={'id':ident,'fromAccountId':from_id,'toAccountId':to_id,'amountCents':amount,
-              'date':date_value(data.get('date')).isoformat(),'note':note}
+              'date':date_value(data.get('date')).isoformat(),'note':note,'category':category}
         TABLE.put_item(Item={'PK':pk,'SK':'XFER#'+ident,'value':item},ConditionExpression='attribute_not_exists(PK)')
         return response(201,{**item,'amount':amount/100})
     if route == 'POST /transfers/{id}/reverse':
@@ -1570,7 +1796,8 @@ def handle_request(event, claims, sub, pk, route, params):
         data=original['value']
         reversal={'id':'rev-'+transfer_id,'fromAccountId':data['toAccountId'],
                   'toAccountId':data['fromAccountId'],'amountCents':data['amountCents'],
-                  'date':data['date'],'note':'Storno: '+reason.strip(),'reversalOf':transfer_id}
+                  'date':data['date'],'note':'Storno: '+reason.strip(),'reversalOf':transfer_id,
+                  'category':data.get('category','Risparmio' if 'deposit' in (data['fromAccountId'],data['toAccountId']) else 'Trasferimento')}
         marker={'PK':pk,'SK':'REVXFER#'+transfer_id,'reason':reason.strip(),
                 'createdAt':dt.datetime.now(dt.timezone.utc).isoformat()}
         txn([put_action(marker),put_action({'PK':pk,'SK':'XFER#'+reversal['id'],'value':reversal})])
@@ -1720,7 +1947,7 @@ def handle_request(event, claims, sub, pk, route, params):
             previous = get_row(pk,'TX#'+rid) or {}
             if previous.get('skipped'):
                 raise KeyError('Movimento eliminato')
-            if (previous.get('value') or {}).get('ledgerOperationId'):
+            if (previous.get('value') or {}).get('ledgerOperationId') or (previous.get('value') or {}).get('isLoan') or (previous.get('value') or {}).get('isLoanLoss'):
                 return response(403,{'error':'Movimento contabile non modificabile'})
             if (previous.get('value') or {}).get('linkedSpaceId'):
                 return response(403,{'error':'Modifica il movimento nel bilancio condiviso originale'})
@@ -1753,7 +1980,7 @@ def handle_request(event, claims, sub, pk, route, params):
         if sk.startswith('TX#'):
             if old.get('skipped'):
                 return response(204)
-            if (old.get('value') or {}).get('ledgerOperationId'):
+            if (old.get('value') or {}).get('ledgerOperationId') or (old.get('value') or {}).get('isLoan') or (old.get('value') or {}).get('isLoanLoss'):
                 return response(403,{'error':'Movimento contabile non eliminabile'})
             if not space_id and (old.get('value') or {}).get('linkedSpaceId'):
                 return response(403,{'error':'Elimina il movimento dal bilancio condiviso'})

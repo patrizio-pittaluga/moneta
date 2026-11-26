@@ -38,7 +38,9 @@ class FakeTable:
         if ConditionExpression=='attribute_exists(PK)' and key not in self.items: self.fail('ConditionalCheckFailedException')
         self.items.pop(key,None)
     def scan(self,**kw):
-        return {'Items':[v for (_,sk),v in self.items.items() if sk.startswith('REC#')]}
+        expr=kw.get('FilterExpression','')
+        prefixes=('REC#','XFER_RULE#') if ':transfer' in kw.get('ExpressionAttributeValues',{}) else ('REC#',)
+        return {'Items':[v for (_,sk),v in self.items.items() if any(sk.startswith(prefix) for prefix in prefixes)]}
     def fail(self,code):
         raise mod.ClientError({'Error':{'Code':code, 'Message':code}},'FakeDynamo')
 
@@ -64,6 +66,11 @@ class FakeClient:
             if cond=='attribute_exists(PK)' and not current:self.table.fail('TransactionCanceledException')
             if cond=='revision = :r AND chargeCents = :amount' and ((current or {}).get('revision')!=values[':r'] or (current or {}).get('chargeCents')!=values[':amount']):
                 self.table.fail('TransactionCanceledException')
+            if kind=='Update' and '#v.#revision = :revision' in cond:
+                data=(current or {}).get('value',{})
+                field=x['ExpressionAttributeNames']['#field']
+                if not current or data.get('revision')!=values[':revision'] or data.get(field,0)>values[':limit']:
+                    self.table.fail('TransactionCanceledException')
             if kind=='Put':changes.append(('put',key))
             elif kind=='Delete':changes.append(('del',key))
         for action in TransactItems:
@@ -75,8 +82,13 @@ class FakeClient:
                 key={k:DE.deserialize(v) for k,v in x['Key'].items()}
                 values={k:DE.deserialize(v) for k,v in x['ExpressionAttributeValues'].items()}
                 row=self.table.items.get((key['PK'],key['SK']),{'PK':key['PK'],'SK':key['SK']})
-                row['chargeCents']=row.get('chargeCents',0)+values[':delta']
-                row['revision']=row.get('revision',0)+values[':one']
+                if '#v.#field' in x['UpdateExpression']:
+                    field=x['ExpressionAttributeNames']['#field']
+                    row['value'][field]=row['value'].get(field,0)+values[':amount']
+                    row['value']['revision']+=values[':one']
+                else:
+                    row['chargeCents']=row.get('chargeCents',0)+values[':delta']
+                    row['revision']=row.get('revision',0)+values[':one']
                 self.table.items[(key['PK'],key['SK'])]=row
             elif kind=='Delete':
                 key={k:DE.deserialize(v) for k,v in x['Key'].items()}

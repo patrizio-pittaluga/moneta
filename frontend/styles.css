@@ -192,3 +192,22 @@
 .movement-filter-grid-advanced{grid-template-columns:repeat(4,minmax(0,1fr));padding-top:9px;border-top:1px solid var(--stroke)}
 @media(max-width:760px){.movement-filter-grid-advanced{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:420px){.movement-filter-grid-advanced>.field{grid-column:auto!important}}
+
+/* Moneta 2.3.7 – schede movimenti touch-first, senza tabella scrollabile sul telefono. */
+.movement-mobile{display:none}.movement-desktop{display:block}
+.movement-card-list{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;min-width:0}
+.movement-card{min-width:0;padding:13px;border:1px solid #34506a;background:#18273e;border-radius:14px;display:grid;gap:12px}
+.movement-card-top{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;min-width:0}
+.movement-card-main{display:flex;flex-direction:column;min-width:0;gap:5px;overflow-wrap:anywhere}
+.movement-card-main strong{font-size:13px;line-height:1.4}
+.movement-card-main small,.movement-card-price small{font-size:11px;line-height:1.35;color:var(--muted)}
+.movement-card-price{display:flex;flex:0 0 auto;flex-direction:column;align-items:flex-end;gap:5px;white-space:nowrap}
+.movement-card-price strong{font-size:14px;font-variant-numeric:tabular-nums}
+.movement-neutral{color:#a7c2e5}.movement-card-bottom{display:flex;flex-wrap:wrap;gap:7px;align-items:center}
+.movement-tag{font-size:10px;color:#aad9ce;border:1px solid #33665e;border-radius:7px;padding:4px 6px}
+.movement-card-actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:7px;border-top:1px solid #2d415b;padding-top:9px}
+.movement-card-actions .table-action{min-height:36px;min-width:50px}
+.loan-row{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;border-bottom:1px solid var(--stroke);padding:13px 0;min-width:0}
+.loan-copy{display:flex;flex-direction:column;gap:5px;min-width:0;overflow-wrap:anywhere}.loan-copy span,.loan-copy small{color:var(--muted);font-size:12px}.loan-actions{display:flex;gap:8px;flex-wrap:wrap}
+@media(max-width:700px){#view-movements #transactionRows{overflow-x:visible;min-width:0}#view-movements .movement-desktop{display:none}#view-movements .movement-mobile{display:block}#view-movements .panel{padding:14px 11px}#view-movements .movement-filter-grid{gap:10px}#view-movements .movement-filter-summary{line-height:1.6}}
+@media(max-width:370px){.movement-card{padding:11px}.movement-card-price strong{font-size:12px}.movement-card-top{gap:7px}.loan-actions>.btn{flex:1 1 130px}}
