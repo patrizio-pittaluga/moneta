@@ -53,7 +53,7 @@ class Release237Tests(Accounts23Base, unittest.TestCase):
     def test_writeoff_counts_as_loss_without_second_cash_debit(self):
         self.req('POST /loans',data=self.loan())
         r=self.req('POST /loans/{id}/writeoff',params={'id':'loan-237'},
-                   data={'id':'loss1','amount':200,'date':'2026-11-18'})
+                   data={'id':'loss1','amount':200,'date':mod.today_rome().isoformat()})
         self.assertEqual(r['statusCode'],201,r)
         self.assertEqual(self.summary()['bankBalance'],300)
         self.assertEqual(self.summary()['outstandingLoans'],0)
@@ -70,7 +70,7 @@ class Release237Tests(Accounts23Base, unittest.TestCase):
 
     def test_category_savings_and_investments_excluded_only_from_consumer_spending(self):
         for i,category in enumerate(('Risparmio','Investimenti','Alimentari')):
-            payload=self.expense('cat-'+str(i),20,date='2026-11-17')|{'category':category}
+            payload=self.expense('cat-'+str(i),20,date=mod.today_rome().isoformat())|{'category':category}
             self.assertEqual(self.req('POST /transactions',data=payload)['statusCode'],201)
         report=body(self.req('GET /insights'))['spending']
         self.assertEqual(report['currentMonthExpenses'],20)
@@ -78,7 +78,7 @@ class Release237Tests(Accounts23Base, unittest.TestCase):
 
     def test_transfers_tagged_savings_net_across_deposit_in_out(self):
         payload={'id':'save1','fromAccountId':'bank','toAccountId':'deposit','amount':200,
-                 'date':'2026-11-11','note':'Risparmio mensile'}
+                 'date':mod.today_rome().isoformat(),'note':'Risparmio mensile'}
         self.assertEqual(self.req('POST /transfers',data=payload)['statusCode'],201)
         self.assertEqual(self.summary()['transfers'][0]['category'],'Risparmio')
         self.assertEqual(self.summary()['depositBalance'],200)
@@ -125,7 +125,7 @@ class Release237Tests(Accounts23Base, unittest.TestCase):
         for ident in ('loanRows','loanActionForm','txLoanPersonWrap','transferRuleRows','transferSchedule',
                       'insightLoan','insightDepositNet'):
             self.assertIn('id="'+ident+'"',markup)
-        self.assertIn('moneta-static-v2.3.8',(ROOT/'frontend/sw.js').read_text())
+        self.assertIn('moneta-static-v2.3.9',(ROOT/'frontend/sw.js').read_text())
 
 if __name__=='__main__':
     unittest.main()

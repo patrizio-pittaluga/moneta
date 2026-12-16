@@ -1,4 +1,4 @@
-/* Moneta 2.3.8: report di spesa, elaborati localmente sui movimenti già autorizzati. */
+/* Moneta 2.3.9: report di spesa, elaborati localmente sui movimenti già autorizzati. */
 'use strict';
 (function(root){
  const dateMs=s=>Date.parse(String(s)+'T00:00:00Z');
@@ -66,7 +66,7 @@
   const date=bounds({...base,oldest},today);
   const mapRows=(start,end)=>allValid.filter(t=>matches(t,base,start,end,scope,today));
   const current=mapRows(date.from,date.to), previous=mapRows(date.previousFrom,date.previousTo);
-  const useExpense=arr=>arr.filter(isConsumption).map(t=>({...t,amountCents:cents(t.amount)}));
+  const useExpense=arr=>arr.filter(isConsumption).map(t=>({...t,amountCents:cents(t.personalAmount??t.amount),grossAmountCents:cents(t.amount)}));
   const expenses=useExpense(current),previousExpenses=useExpense(previous),total=sum(expenses),previousTotal=sum(previousExpenses);
   const categories=grouping(expenses,t=>t.category), accounts=grouping(expenses,t=>scope?(t.paymentSource==='personal'?'Pagamento personale':'Fondo comune'):(options.accountLabel?options.accountLabel(t.accountId||'bank'):t.accountId||'bank'));
   categories.forEach(cat=>{cat.share=ratio(cat.amountCents,total);cat.previousCents=sum(previousExpenses.filter(t=>t.category===cat.label));cat.deltaCents=cat.amountCents-cat.previousCents;});

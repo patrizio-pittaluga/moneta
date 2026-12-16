@@ -122,6 +122,8 @@ def validate_rule(obj, expected_id=None):
 def public(row):
     val = dict(row)
     val['amount'] = int(val.pop('amountCents')) / 100
+    if 'personalAmountCents' in val:
+        val['personalAmount'] = int(val.pop('personalAmountCents'))/100
     # Le contribuzioni legacy (prima della 2.2) erano già trasferimenti,
     # ma non avevano un flag esplicito. Inferenza conservativa dalla struttura.
     if (val.get('type') == 'income' and val.get('paymentSource') == 'personal'
@@ -1038,10 +1040,10 @@ def simulate_finances(sub, payload):
     for i in (3,2,1):
         start=month_offset(first,-i).isoformat()
         end=month_offset(first,-i+1).isoformat()
-        rows=[t for t in tx if start<=t['date']<end and t.get('affectsBalance',True)
-              and not t.get('isTransfer') and not t.get('isCorrection') and not t.get('isReversed')]
-        sample.append((sum(round(Decimal(str(t['amount']))*100) for t in rows if t['type']=='income'),
-                       sum(round(Decimal(str(t['amount']))*100) for t in rows if t['type']=='expense')))
+        rows=[t for t in tx if start<=t['date']<end]
+        sample.append((sum(round(Decimal(str(t['amount']))*100) for t in rows if eligible_income(t)),
+                       sum(round(Decimal(str(t.get('personalAmount',t['amount'])))*100)
+                           for t in rows if consumer_expense(t))))
     avg_income=sum(n[0] for n in sample)//3
     avg_expenses=sum(n[1] for n in sample)//3
     original=liquid
@@ -1084,6 +1086,8 @@ def consumer_expense(t):
     # Loan losses are statistical expenses only: their cash left at origination.
     if t.get('isLoanLoss'):
         return True
+    if t.get('isSharedExpense') and int(round(Decimal(str(t.get('personalAmount',0)))*100))<=0:
+        return False
     return (t.get('type') == 'expense' and t.get('category') not in NON_CONSUMPTION
             and t.get('affectsBalance', True) is not False and not t.get('isTransfer')
             and not t.get('isCorrection') and not t.get('isReversed'))
@@ -1108,7 +1112,7 @@ def spending_diagnostics(transactions, today):
             continue
         if not (consumer_expense(t) or eligible_income(t)):
             continue
-        cents_value=int((Decimal(str(t['amount']))*100).to_integral_value())
+        cents_value=int((Decimal(str(t.get('personalAmount',t['amount']) if consumer_expense(t) else t['amount']))*100).to_integral_value())
         if consumer_expense(t): expenses.append((t['date'],t['category'],cents_value))
         elif eligible_income(t): income.append((t['date'],cents_value))
     completed_exp=[(d,c,a) for d,c,a in expenses if d<first.isoformat()]
@@ -1166,7 +1170,9 @@ def private_insights(sub):
             for kind in ('investment','other','cash_outside_ledger','debt')}
     account_snapshot=accounts_state(pk)
     loan_receivables=round(Decimal(str(account_snapshot['outstandingLoans']))*100)
-    net=liquid+totals['investment']+totals['other']+totals['cash_outside_ledger']-totals['debt']+loan_receivables
+    advance_liability=round(Decimal(str(account_snapshot['openAdvances']))*100)
+    shared_receivables=round(Decimal(str(account_snapshot['outstandingShares']))*100)
+    net=liquid+totals['investment']+totals['other']+totals['cash_outside_ledger']-totals['debt']+loan_receivables-advance_liability+shared_receivables
     deposit_net=0
     this_month=today.strftime('%Y-%m')
     for transfer in account_snapshot['transfers']:
@@ -1181,11 +1187,11 @@ def private_insights(sub):
         begin=month_offset(first,-i)
         group=[t for t in relevant if begin.isoformat()<=t['date']<end.isoformat()]
         income=sum(round(Decimal(str(t['amount']))*100) for t in group if eligible_income(t))
-        spent=sum(round(Decimal(str(t['amount']))*100) for t in group if consumer_expense(t))
+        spent=sum(round(Decimal(str(t.get('personalAmount',t['amount'])))*100) for t in group if consumer_expense(t))
         monthly.append({'month':begin.strftime('%Y-%m'),'income':income/100,'expenses':spent/100,
                         'saved':(income-spent)/100})
     essentials = ESSENTIAL_CATEGORIES
-    expense_sample=[round(Decimal(str(t['amount']))*100) for t in relevant
+    expense_sample=[round(Decimal(str(t.get('personalAmount',t['amount'])))*100) for t in relevant
                    if consumer_expense(t) and t.get('category') in essentials
                    and month_offset(first,1).isoformat() > t['date'] >= month_offset(first,-2).isoformat()]
     essential_avg = sum(expense_sample)//3
@@ -1219,7 +1225,7 @@ def private_insights(sub):
         limit=round(Decimal(str(amount))*100)
         if not limit:
             continue
-        out=sum(round(Decimal(str(t['amount']))*100) for t in relevant
+        out=sum(round(Decimal(str(t.get('personalAmount',t['amount'])))*100) for t in relevant
                 if previous<=t['date']<last_end and consumer_expense(t)
                 and t.get('category')==category)
         if out >= limit:
@@ -1231,7 +1237,8 @@ def private_insights(sub):
     spending_analysis=spending_diagnostics(relevant, today)
     notices=spending_analysis['suggestions']+notices
     return {'liquidity':liquid/100,'netWorth':net/100,'assets':assets,
-            'loanReceivables':loan_receivables/100,'monthlyDepositNet':deposit_net/100,
+            'loanReceivables':loan_receivables/100,'advanceLiabilities':advance_liability/100,
+            'sharedReceivables':shared_receivables/100,'monthlyDepositNet':deposit_net/100,
             'totals':{k:v/100 for k,v in totals.items()},
             'lastThreeMonths':monthly,'spending':spending_analysis,'essentialAverage':essential_avg/100,
             'coverageMonths':coverage,'notices':notices,'portfolio':portfolio,
@@ -1504,6 +1511,158 @@ def loan_repay_or_loss(pk, ident, payload, writeoff=False):
     return movement
 
 
+# --- Moneta 2.3.9: anticipi e spese condivise, senza creare reddito fittizio ---
+def plain_text(value, label, limit=120):
+    if not isinstance(value, str) or not 1 <= len(value.strip()) <= limit:
+        raise BadRequest(label + ' non valido')
+    return value.strip()
+
+
+def advances_summary(rows):
+    result=[]
+    for row in rows:
+        if not row['SK'].startswith('ADVANCE#') or 'value' not in row:
+            continue
+        value=row['value']; total=int(value['amountCents']); used=int(value.get('allocatedCents',0))
+        result.append({k:v for k,v in value.items() if k not in ('amountCents','allocatedCents')} |
+                      {'amount':total/100, 'allocated':used/100, 'remaining':(total-used)/100,
+                       'status':'used' if used==total else 'open'})
+    return sorted(result,key=lambda x:(x['date'],x['id']),reverse=True)
+
+
+def shared_summary(rows):
+    result=[]
+    for row in rows:
+        if not row['SK'].startswith('SHARED#') or 'value' not in row:
+            continue
+        value=row['value']
+        result.append({k:v for k,v in value.items() if k not in ('amountCents','personalCents')} |
+            {'amount':int(value['amountCents'])/100,'personalAmount':int(value['personalCents'])/100,
+             'receivables':[dict(x, amount=int(x['amountCents'])/100,
+                                      received=int(x.get('receivedCents',0))/100,
+                                      remaining=(int(x['amountCents'])-int(x.get('receivedCents',0)))/100)
+                            for x in value.get('receivables',[])]})
+    return sorted(result,key=lambda x:(x['date'],x['id']),reverse=True)
+
+
+def create_advance(pk, payload):
+    ident=account_id(payload.get('id'))
+    person=plain_text(payload.get('person'), 'Persona',100)
+    purpose=plain_text(payload.get('purpose'), 'Causale',120)
+    account=account_id(payload.get('accountId','cash'))
+    personal_money_account(pk,account)
+    day=date_value(payload.get('date')).isoformat()
+    if day>today_rome().isoformat():raise BadRequest('Un anticipo futuro non può aumentare il saldo')
+    amount=cents(payload.get('amount'))
+    value={'id':ident,'person':person,'purpose':purpose,'accountId':account,'date':day,
+           'amountCents':amount,'allocatedCents':0,'revision':0}
+    movement={'id':'advance-'+ident,'isAdvance':True,'advanceId':ident,'isTransfer':True,
+              'type':'income','category':'Rimborsi','description':'Anticipo da '+person+' · '+purpose,
+              'amountCents':amount,'date':day,'accountId':account,'note':''}
+    txn([put_action({'PK':pk,'SK':'ADVANCE#'+ident,'value':value}),
+         put_action({'PK':pk,'SK':'TX#'+movement['id'],'value':movement})])
+    return {'id':ident,'amount':amount/100,'remaining':amount/100}
+
+
+def create_shared_expense(pk,payload):
+    ident=account_id(payload.get('id'))
+    description=plain_text(payload.get('description'),'Descrizione')
+    category=payload.get('category')
+    if category not in EXPENSE or category in NON_CONSUMPTION:
+        raise BadRequest('Seleziona una categoria di spesa di consumo')
+    account=account_id(payload.get('accountId','bank'))
+    account_for(pk,account,expense=True)
+    day=date_value(payload.get('date')).isoformat()
+    if day>today_rome().isoformat():raise BadRequest('Registra la spesa quando è effettivamente pagata')
+    total=cents(payload.get('amount'))
+    note=payload.get('note','')
+    if not isinstance(note,str) or len(note)>300:raise BadRequest('Nota troppo lunga')
+    allocations=payload.get('advances',[])
+    receivables=payload.get('receivables',[])
+    if not isinstance(allocations,list) or len(allocations)>10 or not isinstance(receivables,list) or len(receivables)>10:
+        raise BadRequest('Massimo dieci anticipi e dieci quote per spesa')
+    actions=[];used_ids=set();applied=0; advance_details=[]
+    for a in allocations:
+        if not isinstance(a,dict):raise BadRequest('Anticipo non valido')
+        aid=account_id(a.get('id'))
+        if aid in used_ids:raise BadRequest('Anticipo selezionato due volte')
+        used_ids.add(aid)
+        amount=cents(a.get('amount'))
+        row=get_row(pk,'ADVANCE#'+aid)
+        if not row or 'value' not in row:raise BadRequest('Anticipo inesistente')
+        original=row['value'];remaining=int(original['amountCents'])-int(original.get('allocatedCents',0))
+        if original['date']>day or amount>remaining:raise BadRequest('Anticipo successivo alla spesa o importo insufficiente')
+        rev=int(original.get('revision',0))
+        actions.append({'Update':{'TableName':TABLE.name,'Key':wire({'PK':pk,'SK':'ADVANCE#'+aid}),
+           'UpdateExpression':'SET #v.#allocated = #v.#allocated + :amount, #v.#rev = #v.#rev + :one',
+           'ConditionExpression':'attribute_exists(PK) AND #v.#rev = :rev AND #v.#allocated <= :limit',
+           'ExpressionAttributeNames':{'#v':'value','#allocated':'allocatedCents','#rev':'revision'},
+           'ExpressionAttributeValues':wire({':amount':amount,':one':1,':rev':rev,':limit':int(original['amountCents'])-amount})}})
+        applied+=amount;advance_details.append({'id':aid,'person':original['person'],'amountCents':amount})
+    pending=[];pending_total=0;used_shares=set()
+    for r in receivables:
+        if not isinstance(r,dict):raise BadRequest('Quota non valida')
+        person=plain_text(r.get('person'),'Nome della quota',100)
+        sid=account_id(r.get('id'))
+        if sid in used_shares:raise BadRequest('Quota duplicata')
+        used_shares.add(sid)
+        amount=cents(r.get('amount'))
+        pending.append({'id':sid,'person':person,'amountCents':amount,'receivedCents':0})
+        pending_total+=amount
+    if applied+pending_total>total:raise BadRequest('Anticipi e quote superano la spesa')
+    personal=total-applied-pending_total
+    movement={'id':ident,'type':'expense','category':category,'description':description,'amountCents':total,
+              'personalAmountCents':personal,'accountId':account,'date':day,'note':note,
+              'isSharedExpense':True,'sharedExpenseId':ident}
+    shared={'id':ident,'description':description,'date':day,'category':category,'accountId':account,
+            'amountCents':total,'personalCents':personal,'advances':advance_details,'receivables':pending,'revision':0}
+    txn(actions+[put_action({'PK':pk,'SK':'SHARED#'+ident,'value':shared}),
+                 put_action({'PK':pk,'SK':'TX#'+ident,'value':movement})]+card_transaction_guard(pk,movement))
+    return public(movement)
+
+
+def collect_shared_share(pk, ident, payload):
+    ident=account_id(ident)
+    row=get_row(pk,'SHARED#'+ident)
+    if not row or 'value' not in row:raise KeyError('Spesa condivisa inesistente')
+    shared=row['value'];sid=account_id(payload.get('shareId'))
+    shares=[dict(x) for x in shared.get('receivables',[])]
+    one=next((x for x in shares if x['id']==sid),None)
+    if not one:raise BadRequest('Quota non trovata')
+    amount=cents(payload.get('amount'))
+    if amount>int(one['amountCents'])-int(one.get('receivedCents',0)):
+        raise BadRequest('Importo superiore alla quota residua')
+    account=account_id(payload.get('accountId','cash'))
+    personal_money_account(pk,account)
+    day=date_value(payload.get('date')).isoformat()
+    if day<shared['date'] or day>today_rome().isoformat():raise BadRequest('Data della riscossione non valida')
+    one['receivedCents']=int(one.get('receivedCents',0))+amount
+    payid=account_id(payload.get('id'))
+    rev=int(shared.get('revision',0))
+    update={'Update':{'TableName':TABLE.name,'Key':wire({'PK':pk,'SK':'SHARED#'+ident}),
+      'UpdateExpression':'SET #v.#shares = :shares, #v.#rev = :next',
+      'ConditionExpression':'attribute_exists(PK) AND #v.#rev = :rev',
+      'ExpressionAttributeNames':{'#v':'value','#shares':'receivables','#rev':'revision'},
+      'ExpressionAttributeValues':wire({':shares':shares,':next':rev+1,':rev':rev})}}
+    movement={'id':'contrib-'+payid,'type':'income','category':'Rimborsi',
+      'description':'Quota '+one['person']+' · '+shared['description'],'amountCents':amount,
+      'isTransfer':True,'isSharedContribution':True,'sharedExpenseId':ident,
+      'date':day,'accountId':account,'note':''}
+    txn([update,put_action({'PK':pk,'SK':'TX#'+movement['id'],'value':movement})])
+    return public(movement)
+
+
+def validate_category_rule(payload):
+    ident=account_id(payload.get('id'))
+    keyword=plain_text(payload.get('keyword'),'Parola chiave',60).casefold()
+    if not re.search(r'\w',keyword,re.UNICODE):raise BadRequest('Parola chiave non valida')
+    kind=payload.get('type')
+    if kind not in ('expense','income'):raise BadRequest('Tipo categoria non valido')
+    category=payload.get('category')
+    if category not in (EXPENSE if kind=='expense' else INCOME):raise BadRequest('Categoria sconosciuta')
+    return {'id':ident,'keyword':keyword,'type':kind,'category':category}
+
+
 def transfer_rule_record(pk, payload):
     ident=account_id(payload.get('id'))
     src=account_id(payload.get('fromAccountId'))
@@ -1591,13 +1750,20 @@ def accounts_state(pk):
                 'reversed':r['value']['id'] in reversed_transfers} for r in rows if r['SK'].startswith('XFER#')]
     transfers.sort(key=lambda t:(t['date'],t['id']),reverse=True)
     loans=loan_summary(rows)
+    advances=advances_summary(rows)
+    shared_expenses=shared_summary(rows)
+    open_advances=sum(round(Decimal(str(a['remaining']))*100) for a in advances)
+    outstanding_shares=sum(int(r['amountCents'])-int(r.get('receivedCents',0)) for sh in shared_expenses for r in sh['receivables'])
     bank=balances.get('bank',0);cash=balances.get('cash',0);deposit=balances.get('deposit',0)
     debt=sum(-balances[k] for k,v in accounts.items() if v['kind']=='credit')
     return {'accounts':result,'cycles':cycles[:150],'transfers':transfers, 'loans':loans,
             'outstandingLoans':sum(round(Decimal(str(x['outstanding']))*100) for x in loans)/100,
+            'advances':advances,'sharedExpenses':shared_expenses,
+            'openAdvances':open_advances/100,'outstandingShares':outstanding_shares/100,
             'bankBalance':bank/100,'cashBalance':cash/100,'depositBalance':deposit/100,
             'creditDebt':debt/100,'spendable':(bank+cash)/100,
-            'available':(bank+cash+deposit)/100,'netLiquidity':(bank+cash+deposit-debt)/100}
+            'available':(bank+cash+deposit)/100,'netLiquidity':(bank+cash+deposit-debt)/100,
+            'uncommittedLiquidity':(bank+cash-open_advances)/100}
 
 def settle_card(pk,card_id,cycle,paid_date,automated=False):
     card=account_for(pk,card_id,expense=True)
@@ -1656,7 +1822,7 @@ def run_auto_card_settlements(today):
     return processed
 
 def state_for(pk):
-    tx, budgets, rules, planned, transfer_rules = [], {}, [], [], []
+    tx, budgets, rules, planned, transfer_rules, category_rules = [], {}, [], [], [], []
     reversed_operations = set()
     for row in query_user(pk):
         sk = row['SK']
@@ -1673,13 +1839,15 @@ def state_for(pk):
             planned.append(public(row['value']))
         elif sk.startswith('XFER_RULE#'):
             transfer_rules.append(public(row['value']))
+        elif sk.startswith('CATRULE#'):
+            category_rules.append(row['value'])
         elif sk.startswith('REV#'):
             reversed_operations.add(sk[4:])
     for transaction in tx:
         if transaction.get('ledgerOperationId') in reversed_operations:
             transaction['isReversed'] = True
     return {'transactions':tx,'budgets':budgets,'recurring':rules,'planned':planned,
-            'transferRules':transfer_rules}
+            'transferRules':transfer_rules,'categoryRules':category_rules}
 
 
 
@@ -1711,7 +1879,7 @@ def handle_request(event, claims, sub, pk, route, params):
         data_pk = pk
     # Operazioni sul solo patrimonio personale: mai su fondi condivisi.
     if route.startswith(('GET /accounts','POST /accounts','PUT /accounts','POST /transfers','POST /cards/',
-                         'POST /loans','POST /transfer-rules','DELETE /transfer-rules')):
+                         'POST /loans','POST /advances','POST /shared-expenses','POST /category-rules','DELETE /category-rules','POST /transfer-rules','DELETE /transfer-rules')):
         if space_id: raise BadRequest('I conti appartengono esclusivamente al bilancio personale')
     if route == 'GET /accounts':
         return response(200,accounts_state(pk))
@@ -1738,6 +1906,20 @@ def handle_request(event, claims, sub, pk, route, params):
         if condition:kw['ConditionExpression']=condition
         TABLE.put_item(**kw)
         return response(200,{'id':ident,'kind':item['kind']})
+    if route == 'POST /advances':
+        return response(201,create_advance(pk,body_json(event)))
+    if route == 'POST /shared-expenses':
+        return response(201,create_shared_expense(pk,body_json(event)))
+    if route == 'POST /shared-expenses/{id}/collect':
+        return response(201,collect_shared_share(pk,params.get('id'),body_json(event)))
+    if route == 'POST /category-rules':
+        item=validate_category_rule(body_json(event))
+        if len(list_prefix(pk,'CATRULE#'))>=50:raise BadRequest('Massimo 50 regole personalizzate')
+        TABLE.put_item(Item={'PK':pk,'SK':'CATRULE#'+item['id'],'value':item},ConditionExpression='attribute_not_exists(PK)')
+        return response(201,item)
+    if route == 'DELETE /category-rules/{id}':
+        TABLE.delete_item(Key={'PK':pk,'SK':'CATRULE#'+account_id(params.get('id'))},ConditionExpression='attribute_exists(PK)')
+        return response(204)
     if route == 'POST /loans':
         loan=create_loan(pk,body_json(event))
         return response(201,{'id':loan['id'],'amount':loan['amountCents']/100})
@@ -1947,7 +2129,7 @@ def handle_request(event, claims, sub, pk, route, params):
             previous = get_row(pk,'TX#'+rid) or {}
             if previous.get('skipped'):
                 raise KeyError('Movimento eliminato')
-            if (previous.get('value') or {}).get('ledgerOperationId') or (previous.get('value') or {}).get('isLoan') or (previous.get('value') or {}).get('isLoanLoss'):
+            if (previous.get('value') or {}).get('ledgerOperationId') or (previous.get('value') or {}).get('isLoan') or (previous.get('value') or {}).get('isLoanLoss') or (previous.get('value') or {}).get('isSharedExpense'):
                 return response(403,{'error':'Movimento contabile non modificabile'})
             if (previous.get('value') or {}).get('linkedSpaceId'):
                 return response(403,{'error':'Modifica il movimento nel bilancio condiviso originale'})
@@ -1980,7 +2162,7 @@ def handle_request(event, claims, sub, pk, route, params):
         if sk.startswith('TX#'):
             if old.get('skipped'):
                 return response(204)
-            if (old.get('value') or {}).get('ledgerOperationId') or (old.get('value') or {}).get('isLoan') or (old.get('value') or {}).get('isLoanLoss'):
+            if (old.get('value') or {}).get('ledgerOperationId') or (old.get('value') or {}).get('isLoan') or (old.get('value') or {}).get('isLoanLoss') or (old.get('value') or {}).get('isSharedExpense') or (old.get('value') or {}).get('isAdvance') or (old.get('value') or {}).get('isSharedContribution'):
                 return response(403,{'error':'Movimento contabile non eliminabile'})
             if not space_id and (old.get('value') or {}).get('linkedSpaceId'):
                 return response(403,{'error':'Elimina il movimento dal bilancio condiviso'})

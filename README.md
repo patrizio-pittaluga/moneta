@@ -1,4 +1,4 @@
-> **Versione corrente: Moneta 2.3.7 — Prestiti, trasferimenti Risparmio ricercabili e miglioramenti mobile.** Leggi [`RELEASE_NOTES_2.3.7.md`](RELEASE_NOTES_2.3.7.md) prima del deploy. Include tutte le funzionalità delle versioni 2.3.5 e 2.3.6. Le sezioni storiche sotto possono contenere istruzioni non più attuali.
+> **Versione corrente: Moneta 2.3.9 — Spese condivise e anticipi, restituzioni su conto scelto, categorie automatiche e modulo unificato.** Leggi [`RELEASE_NOTES_2.3.9.md`](RELEASE_NOTES_2.3.9.md) prima del deploy. Include tutti i miglioramenti delle versioni 2.3.5–2.3.8. Le sezioni storiche sotto possono contenere istruzioni non più attuali.
 
 > **Storico 2.3.1:** correzione delle date carte e dei layout mobile.
 

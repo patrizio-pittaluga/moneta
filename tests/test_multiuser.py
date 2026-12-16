@@ -71,6 +71,15 @@ class FakeClient:
                 field=x['ExpressionAttributeNames']['#field']
                 if not current or data.get('revision')!=values[':revision'] or data.get(field,0)>values[':limit']:
                     self.table.fail('TransactionCanceledException')
+            if kind=='Update' and '#v.#allocated' in x.get('UpdateExpression',''):
+                val=(current or {}).get('value',{})
+                if (not current or val.get('revision')!=values[':rev'] or
+                        val.get('allocatedCents',0)>values[':limit']):
+                    self.table.fail('TransactionCanceledException')
+            if kind=='Update' and '#v.#shares' in x.get('UpdateExpression',''):
+                val=(current or {}).get('value',{})
+                if not current or val.get('revision')!=values[':rev']:
+                    self.table.fail('TransactionCanceledException')
             if kind=='Put':changes.append(('put',key))
             elif kind=='Delete':changes.append(('del',key))
         for action in TransactItems:
@@ -82,7 +91,13 @@ class FakeClient:
                 key={k:DE.deserialize(v) for k,v in x['Key'].items()}
                 values={k:DE.deserialize(v) for k,v in x['ExpressionAttributeValues'].items()}
                 row=self.table.items.get((key['PK'],key['SK']),{'PK':key['PK'],'SK':key['SK']})
-                if '#v.#field' in x['UpdateExpression']:
+                if '#v.#allocated' in x['UpdateExpression']:
+                    row['value']['allocatedCents']+=values[':amount']
+                    row['value']['revision']+=values[':one']
+                elif '#v.#shares' in x['UpdateExpression']:
+                    row['value']['receivables']=values[':shares']
+                    row['value']['revision']=values[':next']
+                elif '#v.#field' in x['UpdateExpression']:
                     field=x['ExpressionAttributeNames']['#field']
                     row['value'][field]=row['value'].get(field,0)+values[':amount']
                     row['value']['revision']+=values[':one']
