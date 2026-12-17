@@ -47,7 +47,7 @@ const monthKey=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`
 const dateName=s=>new Date(s+'T12:00:00').toLocaleDateString('it-IT',{day:'2-digit',month:'short',year:'numeric'});
 let fundData=null,fundMembers=[],insightsData=null,reverseOperationId=null,capitalEditId=null;
 let insightsDirty=true,insightsVersion=0,insightsRequest=null;
-let accountsData=null,cardEditId=null,loanAction=null,shareCollectAction=null,quickEditingId=null,quickManualCategory=false;
+let accountsData=null,cardEditId=null,loanAction=null,shareCollectAction=null,quickEditingId=null,quickAdvanceEditingId=null,quickAdvanceRevision=null,quickManualCategory=false;
 let config,token=null,state={transactions:[],budgets:{},recurring:[],planned:[],transferRules:[],categoryRules:[]},favorites=[],calendarMonth=new Date(),calendarDate='',editPlanId=null,completePlanId=null,costs=null,month=new Date(),view='home',editId=null,editRecId=null,busy=false,me=null,activeSpace='',members=[];
 function isCreditPaid(t){
  const card=accountsData?.accounts?.find(x=>x.id===t.accountId&&x.kind==='credit');
@@ -96,7 +96,7 @@ const isConsumption=t=>t.type==='expense'&&(!t.isSharedExpense||Number(t.persona
 const sum=(list,type)=>list.filter(t=>type==='expense'?isConsumption(t):t.type==='income'&&!t.isTransfer&&!t.isCorrection&&!t.isReversed&&(activeSpace||t.affectsBalance!==false)).reduce((a,x)=>a+Math.round(Number(type==='expense'?(x.personalAmount??x.amount):x.amount)*100),0)/100;
 function balance(list){return Math.round(list.reduce((acc,t)=>acc+(t.affectsBalance===false?0:(t.type==='income'?1:-1)*Math.round(Number(t.amount)*100)),0))/100;}
 const txSort=(a,b)=>b.date.localeCompare(a.date)||b.id.localeCompare(a.id);
-function table(items,actions=false){if(!items.length)return '<div class="empty">Nessun movimento presente.</div>';return `<table class="data-table"><thead><tr><th>DESCRIZIONE</th><th>CATEGORIA</th><th>DATA</th><th class="right">IMPORTO</th>${actions?'<th class="right">AZIONI</th>':''}</tr></thead><tbody>${items.map(t=>`<tr><td><strong>${html(t.description)}</strong>${t.recurringId?'<div class="muted">↻ Ricorrente</div>':''}${isCreditPaid(t)?'<div class="muted">Estratto conto saldato · non modificabile</div>':''}${!activeSpace?'<div class="muted">'+html(t.type==='transfer'?paymentAccountLabel(t.fromAccountId)+' → '+paymentAccountLabel(t.toAccountId):paymentAccountLabel(t.accountId||'bank'))+'</div>':''}${t.isTransfer?'<div class="muted">⇄ Trasferimento · escluso da entrate e spese</div>':''}${t.isCorrection?'<div class="muted">↶ Storno tracciato · escluso dalle statistiche</div>':''}${t.isReversed?'<div class="muted">Stornato · escluso dalle statistiche</div>':''}${t.linkedSpaceId?'<div class="muted">♧ Collegato a un bilancio condiviso'+(t.affectsBalance===false?' · nessun addebito personale':'')+'</div>':''}${activeSpace&&t.paymentSource==='personal'?'<div class="muted">Pagato con denaro personale</div>':''}</td><td><span class="pill">${html(t.category)}</span></td><td class="date-text">${html(dateName(t.date))}</td><td class="right ${t.type==='income'?'positive':'negative'}"><strong>${t.type==='transfer'?'↔ ':t.type==='income'?'+':'−'}${money(t.amount)}</strong></td>${actions?`<td class="right">${!t.readOnly&&!t.isLoan&&!t.isLoanLoss&&!t.isAdvance&&!t.isSharedExpense&&!t.isSharedContribution&&!t.ledgerOperationId&&!isCreditPaid(t)&&canWrite()?`<button class="table-action" data-fav-tx="${html(t.id)}" title="Aggiungi ai preferiti">☆</button><button class="table-action" data-edit="${html(t.id)}">Modifica</button><button class="table-action danger" data-delete="${html(t.id)}">Elimina</button>`:'<span class="muted">Solo lettura</span>'}</td>`:''}</tr>`).join('')}</tbody></table>`;}
+function table(items,actions=false){if(!items.length)return '<div class="empty">Nessun movimento presente.</div>';return `<table class="data-table"><thead><tr><th>DESCRIZIONE</th><th>CATEGORIA</th><th>DATA</th><th class="right">IMPORTO</th>${actions?'<th class="right">AZIONI</th>':''}</tr></thead><tbody>${items.map(t=>`<tr><td><strong>${html(t.description)}</strong>${t.recurringId?'<div class="muted">↻ Ricorrente</div>':''}${isCreditPaid(t)?'<div class="muted">Estratto conto saldato · non modificabile</div>':''}${!activeSpace?'<div class="muted">'+html(t.type==='transfer'?paymentAccountLabel(t.fromAccountId)+' → '+paymentAccountLabel(t.toAccountId):paymentAccountLabel(t.accountId||'bank'))+'</div>':''}${t.isTransfer?'<div class="muted">⇄ Trasferimento · escluso da entrate e spese</div>':''}${t.isCorrection?'<div class="muted">↶ Storno tracciato · escluso dalle statistiche</div>':''}${t.isReversed?'<div class="muted">Stornato · escluso dalle statistiche</div>':''}${t.linkedSpaceId?'<div class="muted">♧ Collegato a un bilancio condiviso'+(t.affectsBalance===false?' · nessun addebito personale':'')+'</div>':''}${activeSpace&&t.paymentSource==='personal'?'<div class="muted">Pagato con denaro personale</div>':''}</td><td><span class="pill">${html(t.category)}</span></td><td class="date-text">${html(dateName(t.date))}</td><td class="right ${t.type==='income'?'positive':'negative'}"><strong>${t.type==='transfer'?'↔ ':t.type==='income'?'+':'−'}${money(t.amount)}</strong></td>${actions?`<td class="right">${t.isAdvance&&!activeSpace&&canWrite()?`<button class="table-action" data-edit="${html(t.id)}">Modifica anticipo</button>`:!t.readOnly&&!t.isLoan&&!t.isLoanLoss&&!t.isAdvance&&!t.isSharedExpense&&!t.isSharedContribution&&!t.ledgerOperationId&&!isCreditPaid(t)&&canWrite()?`<button class="table-action" data-fav-tx="${html(t.id)}" title="Aggiungi ai preferiti">☆</button><button class="table-action" data-edit="${html(t.id)}">Modifica</button><button class="table-action danger" data-delete="${html(t.id)}">Elimina</button>`:'<span class="muted">Solo lettura</span>'}</td>`:''}</tr>`).join('')}</tbody></table>`;}
 // Il desktop mantiene la tabella; sui telefoni le righe diventano schede con azioni touch.
 function allMovementRows(){
  const moves=[...state.transactions];
@@ -112,6 +112,7 @@ function allMovementRows(){
  return moves;
 }
 function movementActions(t){
+ if(t.isAdvance&&!activeSpace&&canWrite())return `<button class="table-action" data-edit="${html(t.id)}">Modifica anticipo</button>`;
  const editable=!t.readOnly&&!t.ledgerOperationId&&!t.isLoan&&!t.isLoanLoss&&!t.isAdvance&&!t.isSharedExpense&&!t.isSharedContribution&&!isCreditPaid(t)&&canWrite();
  if(!editable)return `<span class="muted">${t.isLoan?'Gestisci da I miei conti':t.type==='transfer'?'Giroconto tracciato':t.isLoanLoss?'Perdita contabilizzata':'Solo lettura'}</span>`;
  return `<button class="table-action" data-fav-tx="${html(t.id)}" title="Aggiungi ai preferiti">☆</button><button class="table-action" data-edit="${html(t.id)}">Modifica</button><button class="table-action danger" data-delete="${html(t.id)}">Elimina</button>`;
@@ -336,10 +337,22 @@ function updateTxKind(){
  $('txRepeatFields').classList.add('hidden');
  $('txPerson').required=isLoan;
 }
+function editAdvance(id){
+ if(activeSpace)return error('Gli anticipi appartengono al bilancio personale.');
+ const advance=accountsData?.advances?.find(a=>a.id===id);
+ if(!advance)return error('Anticipo non trovato. Premi Aggiorna e riprova.');
+ openQuick({id:'advance-'+advance.id,advanceId:advance.id,revision:advance.revision,
+  type:'advance',person:advance.person,description:advance.purpose,amount:advance.amount,
+  date:advance.date,accountId:advance.accountId,allocated:advance.allocated},true);
+ $('quickStatus').textContent=advance.allocated>0
+  ?'Già utilizzati '+money(advance.allocated)+'. Non puoi ridurre il totale sotto questo importo o impostare una data successiva alle spese collegate.'
+  :'Puoi correggere importo, persona, causale, data e conto di accredito.';
+}
 function editTransaction(id=null){
  const row=id?state.transactions.find(t=>t.id===id):null;
  if(id&&!row)return error('Movimento non trovato.');
- if(row&&(row.isLoan||row.isSharedExpense||row.isAdvance||row.isSharedContribution))return error('Questa operazione contabile si gestisce nella relativa sezione.');
+ if(row?.isAdvance)return editAdvance(row.advanceId);
+ if(row&&(row.isLoan||row.isSharedExpense||row.isSharedContribution))return error('Questa operazione contabile si gestisce nella relativa sezione.');
  openQuick(row,!!row);
 }
 function editRecurring(id=null){editRecId=id;const r=state.recurring.find(r=>r.id===id);$('recForm').reset();$('recDialogTitle').textContent=r?'Modifica ricorrenza':'Nuova ricorrenza';$('recType').value=r?.type||'expense';categories($('recType').value,'recCategory');$('recDescription').value=r?.description||'';$('recAmount').value=r?.amount??'';$('recStart').value=r?.startDate||localDay();$('recCategory').value=r?.category||(r?.type==='income'?'Stipendio':'Alimentari');$('recFrequency').value=r?.frequency||'monthly';$('recInterval').value=r?.interval??1;$('recEnd').value=r?.endDate||'';$('recNote').value=r?.note||'';$('recActive').checked=r?.active??true;$('recFundingWrap').classList.toggle('hidden',!activeSpace);$('recAccountWrap').classList.toggle('hidden',!!activeSpace);fillPaymentAccounts('recAccount',r?.accountId||'bank',$('recType').value);$('recFunding').value=r?.paymentSource||'fund';$('recDialog').showModal();}
@@ -456,7 +469,7 @@ function renderAccounts(){
  $('accountsSummary').innerHTML=`<div class="account-summary-card"><span>Conto corrente</span>${privateMoney(a.bankBalance)}</div><div class="account-summary-card"><span>Contanti</span>${privateMoney(a.cashBalance)}</div><div class="account-summary-card"><span>Conto deposito</span>${privateMoney(a.depositBalance||0)}</div><div class="account-summary-card"><span>Spendibile (banca + contanti)</span>${privateMoney(a.spendable)}</div><div class="account-summary-card"><span>Debito carte</span>${privateMoney(a.creditDebt)}</div><div class="account-summary-card"><span>Al netto delle carte</span>${privateMoney(a.netLiquidity)}</div><div class="account-summary-card"><span>Prestiti da recuperare</span>${privateMoney(a.outstandingLoans||0)}</div><div class="account-summary-card"><span>Anticipi ancora impegnati</span>${privateMoney(a.openAdvances||0)}</div><div class="account-summary-card"><span>Liquidità libera da anticipi</span>${privateMoney(a.uncommittedLiquidity??a.spendable)}</div>`;
  $('transferRows').innerHTML=a.transfers.length?a.transfers.slice(0,20).map(x=>`<div class="service"><span><strong>${html(paymentAccountLabel(x.fromAccountId))} → ${html(paymentAccountLabel(x.toAccountId))}</strong><small class="muted">${html(dateName(x.date))} · ${html(x.note||'Trasferimento')}</small></span>${privateMoney(x.amount)} ${x.reversalOf||x.reversed?'':'<button type="button" class="btn btn-soft btn-small" data-reverse-transfer="'+html(x.id)+'">Storna</button>'}</div>`).join(''):'<p class="empty">Nessun trasferimento.</p>';
  $('loanRows').innerHTML=(a.loans||[]).length?a.loans.map(l=>`<div class="loan-row"><div class="loan-copy"><strong>${html(l.person)}</strong><span>${html(dateName(l.date))} · Prestati ${money(l.amount)} · Restituiti ${money(l.repaid)}${l.writtenOff?' · Persi '+money(l.writtenOff):''}</span><strong class="${l.outstanding>0?'negative':'positive'}">Da recuperare: ${money(l.outstanding)}</strong>${l.note?'<small>'+html(l.note)+'</small>':''}</div>${l.outstanding>0?`<div class="loan-actions"><button type="button" class="btn btn-main btn-small" data-loan-repay="${html(l.id)}">Registra restituzione</button><button type="button" class="btn btn-soft btn-small" data-loan-writeoff="${html(l.id)}">Non recuperabile</button></div>`:'<span class="pill">Chiuso</span>'}</div>`).join(''):'<p class="empty">Nessun prestito registrato. Crea un nuovo movimento di tipo Prestito.</p>';
- $('advanceRows').innerHTML=(a.advances||[]).length?a.advances.map(x=>`<div class="loan-row"><div class="loan-copy"><strong>${html(x.person)} · ${html(x.purpose)}</strong><span>Ricevuti ${html(dateName(x.date))} su ${html(paymentAccountLabel(x.accountId))}</span><strong>Ricevuti ${html(money(x.amount))} · Da utilizzare ${html(money(x.remaining))}</strong></div><span class="pill">${x.remaining>0?'Aperto':'Utilizzato'}</span></div>`).join(''):'<p class="empty">Nessun anticipo registrato.</p>';
+ $('advanceRows').innerHTML=(a.advances||[]).length?a.advances.map(x=>`<div class="loan-row"><div class="loan-copy"><strong>${html(x.person)} · ${html(x.purpose)}</strong><span>Ricevuti ${html(dateName(x.date))} su ${html(paymentAccountLabel(x.accountId))}</span><strong>Ricevuti ${html(money(x.amount))} · Da utilizzare ${html(money(x.remaining))}</strong></div><div class="loan-actions"><span class="pill">${x.remaining>0?'Aperto':'Utilizzato'}</span><button type="button" class="btn btn-soft btn-small" data-edit-advance="${html(x.id)}">Modifica</button></div></div>`).join(''):'<p class="empty">Nessun anticipo registrato.</p>';
  $('sharedExpenseRows').innerHTML=(a.sharedExpenses||[]).length?a.sharedExpenses.map(x=>`<div class="loan-row"><div class="loan-copy"><strong>${html(x.description)} · ${html(dateName(x.date))}</strong><span>Totale ${html(money(x.amount))} · Tua quota ${html(money(x.personalAmount))}</span>${x.advances.map(v=>`<small>Anticipo ${html(v.person)}: ${html(money(Number(v.amountCents)/100))}</small>`).join('')}${x.receivables.map(r=>`<div class="service"><span>${html(r.person)} · Residuo ${html(money(r.remaining))}</span>${r.remaining>0?`<button type="button" class="btn btn-main btn-small" data-collect-shared="${html(x.id)}" data-collect-share="${html(r.id)}">Registra incasso</button>`:'<span class="pill">Saldato</span>'}</div>`).join('')}</div></div>`).join(''):'<p class="empty">Nessuna spesa condivisa registrata.</p>';
  $('transferRuleRows').innerHTML=(state.transferRules||[]).length?state.transferRules.map(r=>`<div class="service"><span><strong>${html(paymentAccountLabel(r.fromAccountId))} → ${html(paymentAccountLabel(r.toAccountId))}</strong><small class="muted">${money(r.amount)} · ${html(r.frequency==='once'?'Una volta':r.frequency)} · dal ${html(dateName(r.startDate))} · ${r.mode==='automatic'?'Automatica':'Con conferma'}</small></span><button type="button" class="table-action danger" data-delete-transfer-rule="${html(r.id)}">Termina</button></div>`).join(''):'<p class="empty">Nessun trasferimento programmato.</p>';
  $('creditCardsRows').innerHTML=a.accounts.filter(x=>x.kind==='credit').map(x=>`<div class="service"><span><strong>${html(x.name)}</strong><small class="muted">Chiusura giorno ${x.closingDay}, addebito giorno ${x.chargeDay} (${x.chargeMonthOffset?'mese successivo':'stesso mese'}) · ${x.settlementMode==='automatic'?'Automatico':'Con conferma'}</small></span><span>${privateMoney(-x.balance)} <button type="button" class="btn btn-soft btn-small" data-edit-card="${html(x.id)}">Configura</button></span></div>`).join('')||'<p class="empty">Nessuna carta di credito configurata.</p>';
@@ -476,6 +489,7 @@ function bindAccounts(){
  $('transferDate').value=localDay();
  $('transferSchedule').onchange=()=>{$('transferScheduleFields').classList.toggle('hidden',!$('transferSchedule').checked);$('transferDateLabel').textContent=$('transferSchedule').checked?'Data prima scadenza':'Data';};
  $('newAdvance').onclick=()=>{openQuick();document.querySelector('input[name="quickType"][value="advance"]').checked=true;updateQuickCategories();$('quickAccount').value='cash';};
+ $('advanceRows').onclick=e=>{const btn=e.target.closest('[data-edit-advance]');if(btn)editAdvance(btn.dataset.editAdvance);};
  $('sharedExpenseRows').onclick=e=>{const btn=e.target.closest('[data-collect-shared]');if(!btn)return;
   const item=accountsData?.sharedExpenses?.find(x=>x.id===btn.dataset.collectShared);
   const share=item?.receivables?.find(x=>x.id===btn.dataset.collectShare);if(!share)return;
@@ -720,10 +734,17 @@ function renderQuickRules(){
 function openQuick(fav=null,editing=false){
  if(!canWrite())return error('Accesso in sola lettura.');
  quickEditingId=editing?fav?.id||null:null;
+ quickAdvanceEditingId=editing&&fav?.type==='advance'?fav.advanceId:null;
+ quickAdvanceRevision=quickAdvanceEditingId?fav.revision:null;
  quickManualCategory=!!fav;
  $('quickForm').reset();$('quickStatus').textContent='';
  $('quickTitle').textContent=editing?'Modifica movimento':'Nuovo movimento';
- document.querySelectorAll('.quick-type .personal-only').forEach(el=>el.classList.toggle('hidden',!!activeSpace||!!editing));
+ document.querySelectorAll('.quick-type label').forEach(el=>{
+  const radio=el.querySelector('input[name="quickType"]');
+  const locked=editing&&fav?.type==='advance';
+  el.classList.toggle('hidden',locked?radio?.value!=='advance':(!!activeSpace||!!editing)&&el.classList.contains('personal-only'));
+  radio.disabled=!!locked&&radio.value!=='advance';
+ });
  const type=editing?fav.type:(fav?.type||'expense');
  const radio=document.querySelector(`input[name="quickType"][value="${type}"]`);
  if(radio)radio.checked=true;
@@ -734,7 +755,7 @@ function openQuick(fav=null,editing=false){
  $('quickAmount').value=fav?.amount??'';
  $('quickDescription').value=fav?.description||'';
  $('quickNote').value=fav?.note||'';
- $('quickPerson').value='';
+ $('quickPerson').value=fav?.person||'';
  $('quickFundingWrap').classList.toggle('hidden',!activeSpace);
  $('quickAccountWrap').classList.toggle('hidden',!!activeSpace);
  $('quickFunding').value=fav?.paymentSource||'fund';
@@ -761,7 +782,7 @@ function quickPayload(){
   if(activeSpace)throw Error('Operazione disponibile solo sul bilancio personale.');
   const person=$('quickPerson').value.trim();if(!person)throw Error('Indica la persona.');
   if(type==='loan')return {id:'loan-'+crypto.randomUUID(),person,amount,date,accountId:data.accountId,note:data.note,type};
-  return {id:'adv-'+crypto.randomUUID(),person,purpose:data.description,amount,date,accountId:data.accountId,type};
+  return {id:quickAdvanceEditingId||'adv-'+crypto.randomUUID(),revision:quickAdvanceEditingId?quickAdvanceRevision:undefined,person,purpose:data.description,amount,date,accountId:data.accountId,type};
  }
  if(!quickEditingId&&type==='expense'&&$('quickSharedCheck').checked&&!activeSpace){
   const {advances,receivables}=quickShareAmounts();
@@ -786,7 +807,7 @@ async function saveQuick(keepOpen){
     if(!Number.isInteger(interval)||interval<1||interval>12||(endDate&&endDate<tx.date))throw Error('Ricorrenza non valida');
     await api('/recurring','POST',{...tx,id:'rec-'+crypto.randomUUID(),startDate:tx.date,frequency:$('quickFrequency').value,interval,endDate,active:true,recordFirstOccurrence:true});
    }else if(tx.type==='loan')await api('/loans','POST',tx);
-   else if(tx.type==='advance')await api('/advances','POST',tx);
+   else if(tx.type==='advance')await api(quickAdvanceEditingId?'/advances/'+encodeURIComponent(quickAdvanceEditingId):'/advances',quickAdvanceEditingId?'PUT':'POST',tx);
    else await api('/shared-expenses','POST',tx);
    $('quickDialog').close();
    if(!await reload())error('Movimento salvato ma aggiornamento non riuscito: premi Aggiorna. Non reinserire il movimento.');

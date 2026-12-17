@@ -60,6 +60,8 @@ class FakeClient:
             if cond.startswith('attribute_not_exists(PK)') and ' OR ' not in cond and current:
                 self.table.fail('TransactionCanceledException')
             if cond=='attribute_exists(PK)' and not current:self.table.fail('TransactionCanceledException')
+            if '#v.#revision = :revision' in cond and (not current or (current.get('value') or {}).get('revision') != values.get(':revision')):
+                self.table.fail('TransactionCanceledException')
             if cond=='#role <> :owner' and (current or {}).get('role')=='owner':self.table.fail('TransactionCanceledException')
             if cond=='#v.#status = :scheduled' and (current or {}).get('value',{}).get('status')!='scheduled':self.table.fail('TransactionCanceledException')
             if cond=='#v.#version = :previous' and (current or {}).get('value',{}).get('version')!=values[':previous']:self.table.fail('TransactionCanceledException')

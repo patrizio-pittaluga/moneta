@@ -1564,6 +1564,55 @@ def create_advance(pk, payload):
     return {'id':ident,'amount':amount/100,'remaining':amount/100}
 
 
+
+def update_advance(pk, ident, payload):
+    """Edit an advance and its cash movement atomically, retaining spent allocations."""
+    ident=account_id(ident)
+    row=get_row(pk,'ADVANCE#'+ident)
+    if not row or 'value' not in row:
+        raise KeyError('Anticipo inesistente')
+    original=row['value']
+    prior_revision=int(original.get('revision',0))
+    requested_revision=payload.get('revision')
+    if isinstance(requested_revision,bool) or not isinstance(requested_revision,int) or requested_revision!=prior_revision:
+        raise BadRequest('Anticipo modificato altrove: aggiorna la pagina prima di salvare')
+    person=plain_text(payload.get('person'),'Persona',100)
+    purpose=plain_text(payload.get('purpose'),'Causale',120)
+    account=account_id(payload.get('accountId'))
+    personal_money_account(pk,account)
+    day=date_value(payload.get('date')).isoformat()
+    if day>today_rome().isoformat():
+        raise BadRequest('Un anticipo futuro non può aumentare il saldo')
+    amount=cents(payload.get('amount'))
+    allocated=int(original.get('allocatedCents',0))
+    if amount<allocated:
+        raise BadRequest('Importo inferiore alle quote già utilizzate: '+str(allocated/100)+' €')
+    # A payment may use the advance only if it was received before that payment.
+    # Never silently invalidate existing allocations by moving the date forward.
+    if day!=original['date'] and allocated:
+        for shared_row in list_prefix(pk,'SHARED#'):
+            shared=shared_row.get('value') or {}
+            if any(a.get('id')==ident for a in shared.get('advances',[])) and day>shared['date']:
+                raise BadRequest('La data supera quella di una spesa che ha già utilizzato l’anticipo')
+    txid='advance-'+ident
+    movement_row=get_row(pk,'TX#'+txid)
+    if not movement_row or not movement_row.get('value') or not movement_row['value'].get('isAdvance') or movement_row['value'].get('advanceId')!=ident:
+        raise BadRequest('Movimento dell’anticipo non trovato: impossibile modificare in sicurezza')
+    updated={**original,'person':person,'purpose':purpose,'accountId':account,
+             'date':day,'amountCents':amount,'revision':prior_revision+1}
+    movement={**movement_row['value'],'description':'Anticipo da '+person+' · '+purpose,
+              'accountId':account,'date':day,'amountCents':amount}
+    # Transaction includes the optimistic lock on the advance and the ledger row.
+    # Concurrent allocations/edits fail without changing either record.
+    check={'TableName':TABLE.name,'Item':wire({'PK':pk,'SK':'ADVANCE#'+ident,'value':updated}),
+           'ConditionExpression':'attribute_exists(PK) AND #v.#revision = :revision',
+           'ExpressionAttributeNames':{'#v':'value','#revision':'revision'},
+           'ExpressionAttributeValues':wire({':revision':prior_revision})}
+    txn([{'Put':check},put_action({'PK':pk,'SK':'TX#'+txid,'value':movement},'attribute_exists(PK)')])
+    return {'id':ident,'amount':amount/100,'allocated':allocated/100,
+            'remaining':(amount-allocated)/100,'revision':prior_revision+1}
+
+
 def create_shared_expense(pk,payload):
     ident=account_id(payload.get('id'))
     description=plain_text(payload.get('description'),'Descrizione')
@@ -1752,6 +1801,12 @@ def accounts_state(pk):
     loans=loan_summary(rows)
     advances=advances_summary(rows)
     shared_expenses=shared_summary(rows)
+    # Historic allocation IDs remain stable. Show the corrected person in the
+    # shared-expense overview, without rewriting the payment history.
+    advance_people={a['id']:a['person'] for a in advances}
+    for shared in shared_expenses:
+        for allocation in shared['advances']:
+            allocation['person']=advance_people.get(allocation['id'],allocation['person'])
     open_advances=sum(round(Decimal(str(a['remaining']))*100) for a in advances)
     outstanding_shares=sum(int(r['amountCents'])-int(r.get('receivedCents',0)) for sh in shared_expenses for r in sh['receivables'])
     bank=balances.get('bank',0);cash=balances.get('cash',0);deposit=balances.get('deposit',0)
@@ -1879,7 +1934,7 @@ def handle_request(event, claims, sub, pk, route, params):
         data_pk = pk
     # Operazioni sul solo patrimonio personale: mai su fondi condivisi.
     if route.startswith(('GET /accounts','POST /accounts','PUT /accounts','POST /transfers','POST /cards/',
-                         'POST /loans','POST /advances','POST /shared-expenses','POST /category-rules','DELETE /category-rules','POST /transfer-rules','DELETE /transfer-rules')):
+                         'POST /loans','POST /advances','PUT /advances','POST /shared-expenses','POST /category-rules','DELETE /category-rules','POST /transfer-rules','DELETE /transfer-rules')):
         if space_id: raise BadRequest('I conti appartengono esclusivamente al bilancio personale')
     if route == 'GET /accounts':
         return response(200,accounts_state(pk))
@@ -1908,6 +1963,8 @@ def handle_request(event, claims, sub, pk, route, params):
         return response(200,{'id':ident,'kind':item['kind']})
     if route == 'POST /advances':
         return response(201,create_advance(pk,body_json(event)))
+    if route == 'PUT /advances/{id}':
+        return response(200,update_advance(pk,params.get('id'),body_json(event)))
     if route == 'POST /shared-expenses':
         return response(201,create_shared_expense(pk,body_json(event)))
     if route == 'POST /shared-expenses/{id}/collect':
@@ -2129,7 +2186,7 @@ def handle_request(event, claims, sub, pk, route, params):
             previous = get_row(pk,'TX#'+rid) or {}
             if previous.get('skipped'):
                 raise KeyError('Movimento eliminato')
-            if (previous.get('value') or {}).get('ledgerOperationId') or (previous.get('value') or {}).get('isLoan') or (previous.get('value') or {}).get('isLoanLoss') or (previous.get('value') or {}).get('isSharedExpense'):
+            if (previous.get('value') or {}).get('ledgerOperationId') or (previous.get('value') or {}).get('isLoan') or (previous.get('value') or {}).get('isLoanLoss') or (previous.get('value') or {}).get('isSharedExpense') or (previous.get('value') or {}).get('isAdvance') or (previous.get('value') or {}).get('isSharedContribution'):
                 return response(403,{'error':'Movimento contabile non modificabile'})
             if (previous.get('value') or {}).get('linkedSpaceId'):
                 return response(403,{'error':'Modifica il movimento nel bilancio condiviso originale'})

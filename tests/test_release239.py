@@ -98,4 +98,4 @@ class Shared239Tests(Accounts23Base,unittest.TestCase):
         front=(ROOT/'frontend/index.html').read_text()
         for ident in ('quickSharedBox','quickAdvanceList','quickShareRows','quickRuleKeyword','homeAdvances','shareCollectDialog'):
             self.assertIn('id="'+ident+'"',front)
-        self.assertIn('moneta-static-v2.3.9',(ROOT/'frontend/sw.js').read_text())
+        self.assertIn('moneta-static-v2.3.10',(ROOT/'frontend/sw.js').read_text())

@@ -22,7 +22,7 @@ class Reports238Tests(unittest.TestCase):
  def test_pwa_bumps_cache_and_loads_report_asset(self):
   page=(ROOT/'frontend/index.html').read_text()
   sw=(ROOT/'frontend/sw.js').read_text()
-  self.assertIn('moneta-static-v2.3.9',sw)
+  self.assertIn('moneta-static-v2.3.10',sw)
   self.assertIn("'/reporting.js'",sw)
   self.assertLess(page.index('src="reporting.js"'),page.index('src="app.js"'))
   self.assertEqual(sw.count('self.addEventListener(\'fetch\''),1)
